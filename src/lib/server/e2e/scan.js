@@ -1,7 +1,8 @@
 import crypto from 'crypto';
-import { findTestFlowFiles, fetchTestFlowJson } from '$lib/api/github.js';
+import { findTestFlowFiles, fetchTestFlowJson, findConnectorRoots } from '$lib/api/github.js';
 import {
   fetchE2EInstanceFlows,
+  fetchE2EInstanceFlowComponents,
   fetchFlowById,
   cleanFlowForComparison,
   getGlobalE2EResultStores,
@@ -99,6 +100,68 @@ export function connectorServices(connector) {
   return services;
 }
 
+// utils modules every E2E flow uses as scaffolding (OnStart, SetVariable, Assert,
+// ProcessE2EResults…) — they say nothing about the connector under test.
+const SCAFFOLDING_CONNECTORS = new Set(['utils/test', 'utils/controls']);
+
+/**
+ * Connector of one component type ("appmixer.<service>.<module>.<Component>"),
+ * resolved against the connector roots of the repo: "service/module" when that
+ * is a root (google/gmail), else "service" when that is one (slack). A connector
+ * the repo doesn't know yet (still in a feature branch) falls back to "service"
+ * for the conventional "core" module, otherwise "service/module" (ai/huggingface).
+ * @param {string} type
+ * @param {Set<string>} roots
+ * @returns {string|null}
+ */
+export function connectorOfComponentType(type, roots) {
+  const parts = typeof type === 'string' ? type.split('.') : [];
+  if (parts.length < 4 || parts[0] !== 'appmixer') return null;
+  const [, service, module] = parts;
+  const nested = `${service}/${module}`;
+  if (roots.has(nested)) return nested;
+  if (roots.has(service)) return service;
+  return module === 'core' ? service : nested;
+}
+
+/**
+ * Connector under test of an instance flow, inferred from its components — for
+ * flows without customFields.connector (cloned in the designer, created by hand
+ * or imported by an old CLI). The most used connector wins; utils only counts
+ * when the flow uses nothing else, and the E2E scaffolding modules only as a
+ * last resort.
+ * @param {any} flowJson - full flow (with the `flow` component map)
+ * @param {Set<string>} roots
+ * @returns {string|null}
+ */
+export function inferFlowConnector(flowJson, roots) {
+  /** @type {Map<string, number>} */
+  const counts = new Map();
+  for (const component of Object.values(flowJson?.flow || {})) {
+    const connector = connectorOfComponentType(/** @type {any} */ (component)?.type, roots);
+    if (connector) counts.set(connector, (counts.get(connector) || 0) + 1);
+  }
+
+  const isUtils = (/** @type {string} */ c) => c === 'utils' || c.startsWith('utils/');
+  const tiers = [
+    (/** @type {string} */ c) => !isUtils(c),
+    (/** @type {string} */ c) => isUtils(c) && !SCAFFOLDING_CONNECTORS.has(c),
+    (/** @type {string} */ c) => c === 'utils/controls'
+  ];
+  for (const inTier of tiers) {
+    let best = null;
+    let bestCount = 0;
+    for (const [connector, count] of counts) {
+      if (inTier(connector) && count > bestCount) {
+        best = connector;
+        bestCount = count;
+      }
+    }
+    if (best) return best;
+  }
+  return null;
+}
+
 /**
  * Build the newest result per test case from the two global result stores.
  * A record in the failed store means failed, succeeded store means passed;
@@ -179,8 +242,9 @@ export async function scanE2EFlows(userId, onProgress) {
 
   progress({ phase: 'sources' });
   const instanceUrl = await getInstanceUrl(userId);
-  const [files, instanceFlows, cached] = await Promise.all([
+  const [files, connectorRoots, instanceFlows, cached] = await Promise.all([
     findTestFlowFiles(userId),
+    findConnectorRoots(userId),
     fetchE2EInstanceFlows(userId),
     getE2EFlows(instanceUrl)
   ]);
@@ -315,14 +379,41 @@ export async function scanE2EFlows(userId, onProgress) {
   // 4. Instance flows without a GitHub counterpart.
   // Iterate the identity map (not the raw list) — the instance can hold several
   // flows sharing one identity and flow_name must stay unique in the cache.
-  let serverOnly = 0;
-  for (const [identity, flow] of instanceByIdentity) {
-    if (matchedInstanceIds.has(flow.flowId)) continue;
-    if (byName.has(identity)) continue;
-    serverOnly++;
+  // Their connector comes from customFields.connector (stamped by `e2e import` /
+  // the upload here); flows without it get one inferred from their components —
+  // a connector that isn't in dev yet has no other place to come from.
+  const serverOnlyFlows = [...instanceByIdentity].filter(
+    ([identity, flow]) => !matchedInstanceIds.has(flow.flowId) && !byName.has(identity)
+  );
+  const serverOnly = serverOnlyFlows.length;
+  /** @type {Map<string, string|null>} flowId → connector */
+  const connectorById = new Map();
+  /** @type {Array<any>} */
+  const toInfer = [];
+  for (const [identity, flow] of serverOnlyFlows) {
+    const stamped = flow.customFields?.connector?.replace(/^appmixer:/, '').replace(/:/g, '/');
+    const prev = cachedByName.get(identity);
+    if (stamped) connectorById.set(flow.flowId, stamped);
+    else if (prev?.connector && prev.flowId === flow.flowId && prev.serverMtime === flow.mtime) {
+      connectorById.set(flow.flowId, prev.connector);
+    } else toInfer.push(flow);
+  }
+  if (toInfer.length) {
+    try {
+      const components = await fetchE2EInstanceFlowComponents(userId);
+      for (const flow of toInfer) {
+        const flowJson = { flow: components.get(flow.flowId) };
+        connectorById.set(flow.flowId, inferFlowConnector(flowJson, connectorRoots));
+      }
+    } catch (e) {
+      errors.push(`Failed to infer connectors of server-only flows: ${e.message}`);
+    }
+  }
+
+  for (const [identity, flow] of serverOnlyFlows) {
     rows.push({
       flowName: identity,
-      connector: flow.customFields?.connector?.replace(/^appmixer:/, '').replace(/:/g, '/') || null,
+      connector: connectorById.get(flow.flowId) || null,
       githubPath: null,
       githubSha: null,
       githubHash: null,

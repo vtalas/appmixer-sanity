@@ -73,7 +73,7 @@ const TREE_CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 /**
  * Fetch the repository tree recursively
  * @param {{owner: string, repo: string, branch: string, token: string}} config
- * @returns {Promise<Array<{path: string, sha: string, url: string}>>}
+ * @returns {Promise<Array<{path: string, sha: string, url: string, type: string}>>}
  */
 async function getRepoTree(config) {
   const cacheKey = `${config.owner}/${config.repo}/${config.branch}`;
@@ -97,6 +97,28 @@ async function getRepoTree(config) {
   treeCacheExpiry = Date.now() + TREE_CACHE_TTL;
 
   return cachedTree;
+}
+
+/**
+ * Connector root directories of the repository (relative to src/appmixer/):
+ * directories holding a bundle.json or service.json, at most two levels deep
+ * ("slack", "google/gmail", "utils/controls").
+ * @param {string} userId - User ID (email)
+ * @returns {Promise<Set<string>>}
+ */
+export async function findConnectorRoots(userId) {
+  const config = await getGitHubConfig(userId);
+  const tree = await getRepoTree(config);
+  const roots = new Set();
+  for (const item of tree) {
+    if (item.type !== 'blob' || !item.path.startsWith('src/appmixer/')) continue;
+    const parts = item.path.split('/');
+    const fileName = parts[parts.length - 1];
+    if (fileName !== 'bundle.json' && fileName !== 'service.json') continue;
+    const dir = parts.slice(2, -1);
+    if (dir.length >= 1 && dir.length <= 2) roots.add(dir.join('/'));
+  }
+  return roots;
 }
 
 /**

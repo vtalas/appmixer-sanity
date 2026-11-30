@@ -209,6 +209,30 @@ export async function fetchE2EInstanceFlows(userId) {
 }
 
 /**
+ * Component maps of all E2E test flows in one request — `GET /flows/:id` is
+ * rate-limited to a couple of requests per second, the list counts once.
+ * @param {string} userId - User ID (email)
+ * @returns {Promise<Map<string, Record<string, any>>>} flowId → flow component map
+ */
+export async function fetchE2EInstanceFlowComponents(userId) {
+  const config = await getAppmixerConfig(userId);
+  const token = await getAccessToken(userId);
+  const response = await fetch(
+    `${config.baseUrl}/flows?filter=customFields.category:E2E_test_flow&projection=flowId,flow&limit=1000`,
+    {
+      headers: { Authorization: `Bearer ${token}` }
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(`Failed to fetch E2E flow components: ${response.status}`);
+  }
+
+  const flows = await response.json();
+  return new Map(flows.map((/** @type {any} */ f) => [f.flowId, f.flow || {}]));
+}
+
+/**
  * List all data stores on the instance
  * @param {string} userId - User ID (email)
  * @returns {Promise<Array<{storeId: string, name: string}>>}
@@ -283,6 +307,22 @@ export async function isAppmixerConfigured(userId) {
   return !!(config.baseUrl && config.username && config.password);
 }
 
+/** @type {Map<string, number>} baseUrl → epoch ms until which requests wait (after a 429) */
+const rateLimitedUntil = new Map();
+
+/**
+ * Wait time of a 429 in ms: x-retry-in ("612.5ms" / "1.05s"), else retry-after (s)
+ * @param {Headers} headers
+ */
+function parseRetryIn(headers) {
+  const retryIn = headers.get('x-retry-in');
+  const value = parseFloat(retryIn || '');
+  if (retryIn && !Number.isNaN(value)) {
+    return retryIn.endsWith('ms') ? value : retryIn.endsWith('s') ? value * 1000 : value;
+  }
+  return (parseFloat(headers.get('retry-after') || '') || 1) * 1000;
+}
+
 /**
  * Fetch a single flow by ID with full details
  * @param {string} userId - User ID (email)
@@ -292,12 +332,25 @@ export async function isAppmixerConfigured(userId) {
 export async function fetchFlowById(userId, flowId) {
   const config = await getAppmixerConfig(userId);
   const token = await getAccessToken(userId);
-  const response = await fetch(
-    `${config.baseUrl}/flows/${flowId}?projection=-thumbnail,-stageChangeInfo,-started,-stopped`,
-    {
-      headers: { Authorization: `Bearer ${token}` }
+  const url = `${config.baseUrl}/flows/${flowId}?projection=-thumbnail,-stageChangeInfo,-started,-stopped`;
+
+  // The instance rate-limits GET /flows/:id (a burst of ~30, then ~1.7 req/s;
+  // 429 with x-retry-in "612ms" / "1.05s") — a scan fetches many flows from
+  // parallel workers, so a 429 pauses every caller of the instance, and a call
+  // keeps retrying for up to a minute.
+  const deadline = Date.now() + 60000;
+  let response;
+  for (;;) {
+    const pause = (rateLimitedUntil.get(config.baseUrl) || 0) - Date.now();
+    if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
+    response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    if (response.status !== 429 || Date.now() >= deadline) break;
+    await response.body?.cancel();
+    const until = Date.now() + Math.min(parseRetryIn(response.headers), 10000) + 50;
+    if (until > (rateLimitedUntil.get(config.baseUrl) || 0)) {
+      rateLimitedUntil.set(config.baseUrl, until);
     }
-  );
+  }
 
   if (!response.ok) {
     throw new Error(`Failed to fetch flow ${flowId}: ${response.status}`);
