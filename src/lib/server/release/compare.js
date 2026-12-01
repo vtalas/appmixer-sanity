@@ -15,6 +15,7 @@ import { getGitHubConfig } from '$lib/api/github.js';
 import { getBundleBlobs, saveBundleBlobs } from '$lib/db/release.js';
 import { parseVersion, compareParsed } from './version.js';
 import { loadReadiness } from './readiness.js';
+import { loadDocs } from './docs.js';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 export const CONNECTORS_ROOT = 'src/appmixer/';
@@ -566,13 +567,27 @@ async function releaseReadiness(token, connectors) {
 }
 
 /**
+ * Docs page of every connector on docs.appmixer.com (see docs.js) — an
+ * indicator only. Never rejects.
+ * @param {string} token
+ * @param {any[]} connectors
+ */
+function releaseDocs(token, connectors) {
+  return loadDocs({
+    names: connectors.map((c) => c.name),
+    get: (path) => githubRequest(token, 'GET', path)
+  });
+}
+
+/**
  * Comparison for the /releases page and GET /api/releases.
  * @param {string} userId - User ID (email); their GitHub token overrides the env token
- * @param {{readiness?: boolean}} [options] - `readiness` adds a **promise** of
- *   the release readiness: the page streams it in after the comparison (it
- *   costs several seconds of GitHub GraphQL calls), the API awaits it
+ * @param {{readiness?: boolean, docs?: boolean}} [options] - `readiness` adds a
+ *   **promise** of the release readiness: the page streams it in after the
+ *   comparison (it costs several seconds of GitHub GraphQL calls), the API
+ *   awaits it; `docs` adds a promise of the docs pages the same way
  */
-export async function compareReleases(userId, { readiness = false } = {}) {
+export async function compareReleases(userId, { readiness = false, docs = false } = {}) {
   const { token } = await getGitHubConfig(userId);
   const state = await loadReleaseState(token);
   const { project, readyStatuses } = getReleaseConfig();
@@ -584,7 +599,8 @@ export async function compareReleases(userId, { readiness = false } = {}) {
     project: { ...project, readyStatuses },
     connectors: state.connectors,
     namespaces: state.namespaces,
-    ...(readiness ? { readiness: releaseReadiness(token, state.connectors) } : {})
+    ...(readiness ? { readiness: releaseReadiness(token, state.connectors) } : {}),
+    ...(docs ? { docs: releaseDocs(token, state.connectors) } : {})
   };
 }
 

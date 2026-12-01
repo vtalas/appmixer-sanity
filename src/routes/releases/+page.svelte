@@ -21,7 +21,8 @@
     GitCommitHorizontal,
     GitPullRequest,
     CircleCheck,
-    CircleDot
+    CircleDot,
+    BookOpen
   } from 'lucide-svelte';
 
   let { data } = $props();
@@ -98,10 +99,35 @@
     }
   };
 
+  // Page on docs.appmixer.com (see docs.js) — info only, never blocks a release
+  const DOCS = {
+    published: {
+      label: 'Docs',
+      class: 'bg-sky-50 text-sky-800 border-sky-200 hover:bg-sky-100',
+      title: 'Published on docs.appmixer.com (the docs PR is merged)'
+    },
+    namespace: {
+      label: 'Docs',
+      class: 'bg-sky-50 text-sky-700 border-sky-200 border-dashed hover:bg-sky-100',
+      title: 'No page of its own — the vendor page on docs.appmixer.com covers the namespace'
+    },
+    pr: {
+      label: 'Docs PR',
+      class: 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100',
+      title: 'Not published yet — an open docs PR adds the page'
+    },
+    missing: {
+      label: 'No docs',
+      class: 'bg-gray-50 text-gray-500 border-gray-200',
+      title: 'No page on docs.appmixer.com and no open docs PR'
+    }
+  };
+
   // Stat tiles double as filters; `release` = everything releasable
   const TILES = [
     { key: 'release', label: 'To release', title: 'New, major, minor and patch — not in the open release PR yet', box: 'bg-slate-50 hover:bg-slate-100', num: 'text-slate-900', text: 'text-slate-700 font-medium', ring: 'ring-slate-500' },
     { key: 'ready', label: 'Ready', title: 'To release, and every tracked pull request is ready on the project', box: 'bg-emerald-50 hover:bg-emerald-100', num: 'text-emerald-700', text: 'text-emerald-700 font-medium', ring: 'ring-emerald-500' },
+    { key: 'nodocs', label: 'No docs', title: 'To release, without a merged page on docs.appmixer.com (info only — does not block the release)', box: 'bg-sky-50 hover:bg-sky-100', num: 'text-sky-700', text: 'text-sky-700 font-medium', ring: 'ring-sky-500', hideEmpty: true },
     { key: 'pending', label: 'In release PR', title: 'Already in the open release PR', box: 'bg-indigo-50 hover:bg-indigo-100', num: 'text-indigo-700', text: 'text-indigo-600 font-medium', ring: 'ring-indigo-500', hideEmpty: true },
     { key: 'new', label: 'New', box: 'bg-blue-50 hover:bg-blue-100', num: 'text-blue-700', text: 'text-blue-600 font-medium', ring: 'ring-blue-500' },
     { key: 'major', label: 'Major', box: 'bg-red-50 hover:bg-red-100', num: 'text-red-700', text: 'text-red-600 font-medium', ring: 'ring-red-500' },
@@ -164,6 +190,33 @@
   });
   const isReady = (c) => c.releasable && readiness.connectors[c.name]?.state === 'ready';
 
+  // Docs pages, streamed in the same way (data.docs is a promise)
+  let docs = $state({ loading: !!data.docs, connectors: {}, error: null, prError: null, sitemap: null });
+  $effect(() => {
+    const pending = data.docs;
+    if (!pending) {
+      docs = { loading: false, connectors: {}, error: null, prError: null, sitemap: null };
+      return;
+    }
+    let stale = false;
+    docs = { loading: true, connectors: {}, error: null, prError: null, sitemap: null };
+    Promise.resolve(pending)
+      .then((r) => {
+        if (!stale) docs = { loading: false, connectors: r.connectors || {}, error: r.error, prError: r.prError, sitemap: r.sitemap };
+      })
+      .catch((e) => {
+        if (!stale) docs = { loading: false, connectors: {}, error: e?.message || 'Docs check failed', prError: null, sitemap: null };
+      });
+    return () => {
+      stale = true;
+    };
+  });
+  // Releasable without a merged page — unknown while loading or when the sitemap failed
+  const lacksDocs = (c) => {
+    const state = docs.connectors[c.name]?.state;
+    return c.releasable && (state === 'pr' || state === 'missing');
+  };
+
   function statusSummary(pr) {
     if (!pr.via) return 'not on the project';
     return pr.statuses.map((status) => status || 'No status').join(', ');
@@ -172,11 +225,12 @@
     Object.fromEntries((data.namespaces || []).map((ns) => [ns.name, ns]))
   );
   const counts = $derived.by(() => {
-    const result = { all: connectors.length, release: 0, pending: 0, ready: 0 };
+    const result = { all: connectors.length, release: 0, pending: 0, ready: 0, nodocs: 0 };
     for (const c of connectors) {
       result[c.status] = (result[c.status] || 0) + 1;
       if (c.releasable) result.release++;
       if (isReady(c)) result.ready++;
+      if (lacksDocs(c)) result.nodocs++;
       if (c.inPr) result.pending++;
     }
     return result;
@@ -190,7 +244,9 @@
           ? c.releasable
           : view === 'ready'
             ? isReady(c)
-            : view === 'pending'
+            : view === 'nodocs'
+              ? lacksDocs(c)
+              : view === 'pending'
               ? !!c.inPr
               : c.status === view);
       const q = searchQuery.trim().toLowerCase();
@@ -420,8 +476,20 @@
       </div>
     {/if}
 
+    {#if docs.error || docs.prError}
+      <div class="bg-muted/40 border rounded-lg px-4 py-2 text-xs text-muted-foreground">
+        {#if docs.error}
+          Docs check is unavailable: {docs.error}
+        {:else}
+          Open docs PRs couldn't be read ({docs.prError}) — connectors without a published page show
+          as No docs.
+        {/if}
+        <span class="text-muted-foreground/70">· info only, releasing works without it</span>
+      </div>
+    {/if}
+
     <!-- Stats / filters -->
-    <div class="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-10 gap-3">
+    <div class="grid grid-cols-3 sm:grid-cols-5 lg:grid-flow-col lg:auto-cols-fr gap-3">
       {#each TILES.filter((t) => !t.hideEmpty || counts[t.key]) as tile (tile.key)}
         <button
           type="button"
@@ -446,6 +514,9 @@
       <select bind:value={view} class="h-10 rounded-md border border-input bg-background px-3 text-sm">
         <option value="release">To release ({counts.release})</option>
         <option value="ready">Ready ({counts.ready})</option>
+        {#if counts.nodocs}
+          <option value="nodocs">No docs ({counts.nodocs})</option>
+        {/if}
         <option value="all">All connectors ({counts.all})</option>
         {#if counts.pending}
           <option value="pending">In release PR ({counts.pending})</option>
@@ -533,6 +604,15 @@
                   title="Status of the pull requests since the last release on the GitHub project — ready means {data.project.readyStatuses.join(' / ')}"
                 >Project</a>
               </th>
+              <th class="px-3 py-2 font-medium">
+                <a
+                  href={docs.sitemap ? docs.sitemap.replace(/\/[^/]*$/, '') : 'https://docs.appmixer.com/connector-configuration'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="hover:underline"
+                  title="Page on docs.appmixer.com (Connector configuration) — published means the docs PR is merged. Info only, it doesn't block a release."
+                >Docs</a>
+              </th>
               <th class="px-3 py-2 font-medium">Files</th>
               <th class="px-3 py-2 font-medium">Changelog</th>
               <th class="px-3 py-2"></th>
@@ -543,6 +623,7 @@
               {@const status = STATUS[c.status]}
               {@const shared = c.releasable && c.namespace ? namespaceChanges[c.namespace] : null}
               {@const ready = readiness.connectors[c.name]}
+              {@const doc = docs.connectors[c.name]}
               <tr class="border-b last:border-b-0 hover:bg-muted/30 {selected[c.name] ? 'bg-blue-50/50' : ''}">
                 <td class="px-3 py-2">
                   {#if data.isAdmin && c.releasable}
@@ -616,6 +697,44 @@
                     <span class="text-xs text-muted-foreground">—</span>
                   {/if}
                 </td>
+                <td class="px-3 py-2 whitespace-nowrap">
+                  {#if doc}
+                    {@const info = DOCS[doc.state]}
+                    {#if doc.url}
+                      <a
+                        href={doc.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold border {info.class}"
+                        title={`${info.title}\n${doc.url}`}
+                      >
+                        <BookOpen size={11} />
+                        {doc.state === 'namespace' ? doc.slug : info.label}
+                      </a>
+                    {:else if doc.prs?.length}
+                      {#each doc.prs as pr (pr.number)}
+                        <a
+                          href={pr.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="mr-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold border {info.class}"
+                          title={`${info.title}\n#${pr.number}: ${pr.title}`}
+                        >
+                          <GitPullRequest size={11} /> #{pr.number}
+                        </a>
+                      {/each}
+                    {:else}
+                      <span
+                        class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold border {info.class}"
+                        title={info.title}
+                      >{info.label}</span>
+                    {/if}
+                  {:else if docs.loading}
+                    <RefreshCw size={12} class="animate-spin text-muted-foreground" />
+                  {:else}
+                    <span class="text-xs text-muted-foreground">—</span>
+                  {/if}
+                </td>
                 <td class="px-3 py-2 font-mono text-xs whitespace-nowrap">
                   {#if c.changes.added.length + c.changes.modified.length + c.changes.removed.length > 0}
                     <span class="text-green-700">+{c.changes.added.length}</span>
@@ -653,7 +772,7 @@
               {#if expanded[c.name]}
                 <tr class="border-b bg-muted/20">
                   <td></td>
-                  <td colspan="8" class="px-3 py-3 space-y-3 text-xs">
+                  <td colspan="9" class="px-3 py-3 space-y-3 text-xs">
                     <div class="flex flex-wrap items-center gap-3">
                       {#if c.message}
                         <span class="flex items-center gap-1.5">
