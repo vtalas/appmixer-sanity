@@ -216,21 +216,21 @@
     };
   });
   // Connectors in the pipeline, streamed in the same way (data.prerelease is a promise)
-  let prerelease = $state({ loading: !!data.prerelease, items: [], unnamed: 0, error: null });
+  let prerelease = $state({ loading: !!data.prerelease, items: [], unnamed: 0, error: null, docs: {} });
   $effect(() => {
     const pending = data.prerelease;
     if (!pending) {
-      prerelease = { loading: false, items: [], unnamed: 0, error: null };
+      prerelease = { loading: false, items: [], unnamed: 0, error: null, docs: {} };
       return;
     }
     let stale = false;
-    prerelease = { loading: true, items: [], unnamed: 0, error: null };
+    prerelease = { loading: true, items: [], unnamed: 0, error: null, docs: {} };
     Promise.resolve(pending)
       .then((r) => {
-        if (!stale) prerelease = { loading: false, items: r.items || [], unnamed: r.unnamed || 0, error: r.error };
+        if (!stale) prerelease = { loading: false, items: r.items || [], unnamed: r.unnamed || 0, error: r.error, docs: r.docs || {}, docsError: r.docsError };
       })
       .catch((e) => {
-        if (!stale) prerelease = { loading: false, items: [], unnamed: 0, error: e?.message || 'Pre-release lookup failed' };
+        if (!stale) prerelease = { loading: false, items: [], unnamed: 0, error: e?.message || 'Pre-release lookup failed', docs: {} };
       });
     return () => {
       stale = true;
@@ -627,6 +627,9 @@
       {#if prerelease.error}
         <div class="bg-amber-50 border border-amber-200 rounded-lg px-4 py-2 text-xs text-amber-800">{prerelease.error}</div>
       {/if}
+      {#if prerelease.docsError}
+        <div class="bg-muted/40 border rounded-lg px-4 py-2 text-xs text-muted-foreground">Docs check is incomplete: {prerelease.docsError}</div>
+      {/if}
 
       {#if prerelease.loading}
         <div class="flex items-center gap-2 text-sm text-muted-foreground py-4">
@@ -647,6 +650,7 @@
                   <a href={data.project.url} target="_blank" rel="noopener noreferrer" class="hover:underline">Project</a>
                 </th>
                 <th class="px-3 py-2 font-medium">Pull request</th>
+                <th class="px-3 py-2 font-medium" title="Page on docs.appmixer.com, or an open docs PR into app-registrations that adds it">Docs</th>
                 <th class="px-3 py-2 font-medium" title="Version of the connector on {data.source.branch}, if it is there already">{data.source.branch}</th>
               </tr>
             </thead>
@@ -692,6 +696,29 @@
                       </a>
                     {:else}
                       <span class="text-xs text-muted-foreground">—</span>
+                    {/each}
+                  </td>
+                  <td class="px-3 py-2 whitespace-nowrap">
+                    {#each item.connectors as name (name)}
+                      {@const doc = prerelease.docs[name]}
+                      <div>
+                        {#if !doc}
+                          <span class="text-xs text-muted-foreground">—</span>
+                        {:else if doc.url}
+                          <a href={doc.url} target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold border {DOCS[doc.state].class}" title={`${DOCS[doc.state].title}\n${doc.url}`}>
+                            <BookOpen size={11} />
+                            {doc.state === 'namespace' ? doc.slug : DOCS[doc.state].label}
+                          </a>
+                        {:else if doc.prs?.length}
+                          {#each doc.prs as pr (pr.number)}
+                            <a href={pr.url} target="_blank" rel="noopener noreferrer" class="mr-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold border {DOCS.pr.class}" title={`${DOCS.pr.title}\n#${pr.number}: ${pr.title}`}>
+                              <BookOpen size={11} /> #{pr.number}
+                            </a>
+                          {/each}
+                        {:else}
+                          <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold border {DOCS.missing.class}" title={DOCS.missing.title}>{DOCS.missing.label}</span>
+                        {/if}
+                      </div>
                     {/each}
                   </td>
                   <td class="px-3 py-2 font-mono text-xs whitespace-nowrap">

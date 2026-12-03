@@ -589,12 +589,17 @@ function releaseDocs(token, connectors) {
 async function releasePrerelease(token) {
   const { target, project } = getReleaseConfig();
   try {
-    return await loadPrerelease({
+    const result = await loadPrerelease({
       graphql: (query) => githubRequest(token, 'POST', '/graphql', { query }),
       repo: env.PRERELEASE_ISSUES_REPO || target.fullName,
       label: env.PRERELEASE_LABEL || 'new connector',
       project
     });
+    // Docs page or open docs PR of each connector, the same lookup as the
+    // Docs column of the release table
+    const names = [...new Set(result.items.flatMap((item) => item.connectors))];
+    const docs = await loadDocs({ names, get: (path) => githubRequest(token, 'GET', path) });
+    return { ...result, docs: docs.connectors, docsError: docs.error || docs.prError };
   } catch (e) {
     console.error('Pre-release lookup failed:', e);
     return { items: [], unnamed: 0, error: /** @type {any} */ (e)?.message || 'Pre-release lookup failed' };
