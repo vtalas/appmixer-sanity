@@ -130,15 +130,14 @@
     { key: 'nodocs', label: 'No docs', title: 'To release, without a merged page on docs.appmixer.com (info only — does not block the release)', box: 'bg-sky-50 hover:bg-sky-100', num: 'text-sky-700', text: 'text-sky-700 font-medium', ring: 'ring-sky-500', hideEmpty: true },
     { key: 'pending', label: 'In release PR', title: 'Already in the open release PR', box: 'bg-indigo-50 hover:bg-indigo-100', num: 'text-indigo-700', text: 'text-indigo-600 font-medium', ring: 'ring-indigo-500', hideEmpty: true },
     { key: 'new', label: 'New', box: 'bg-blue-50 hover:bg-blue-100', num: 'text-blue-700', text: 'text-blue-600 font-medium', ring: 'ring-blue-500' },
-    { key: 'major', label: 'Major', box: 'bg-red-50 hover:bg-red-100', num: 'text-red-700', text: 'text-red-600 font-medium', ring: 'ring-red-500' },
-    { key: 'minor', label: 'Minor', box: 'bg-amber-50 hover:bg-amber-100', num: 'text-amber-700', text: 'text-amber-600 font-medium', ring: 'ring-amber-500' },
-    { key: 'patch', label: 'Patch', box: 'bg-green-50 hover:bg-green-100', num: 'text-green-700', text: 'text-green-600 font-medium', ring: 'ring-green-500' },
-    { key: 'drift', label: 'Unbumped', box: 'bg-yellow-50 hover:bg-yellow-100', num: 'text-yellow-700', text: 'text-yellow-700 font-medium', ring: 'ring-yellow-500' },
     { key: 'behind', label: 'Release ahead', box: 'bg-purple-50 hover:bg-purple-100', num: 'text-purple-700', text: 'text-purple-600 font-medium', ring: 'ring-purple-500' },
     { key: 'master-only', label: 'Release only', box: 'hover:bg-muted/50', num: 'text-muted-foreground', text: 'text-muted-foreground', ring: 'ring-gray-400' },
     { key: 'same', label: 'In sync', box: 'hover:bg-muted/50', num: 'text-muted-foreground', text: 'text-muted-foreground', ring: 'ring-gray-400' },
     { key: 'invalid', label: 'Invalid version', box: 'bg-red-50 hover:bg-red-100', num: 'text-red-700', text: 'text-red-600 font-medium', ring: 'ring-red-500', hideEmpty: true }
   ];
+
+  // Version statuses with no filter of their own — the Status column shows them
+  const NO_FILTER = new Set(['major', 'minor', 'patch', 'drift']);
 
   // Filters from/to URL params
   const params = $page.url.searchParams;
@@ -576,7 +575,7 @@
         {#if counts.pending}
           <option value="pending">In release PR ({counts.pending})</option>
         {/if}
-        {#each Object.entries(STATUS) as [key, status]}
+        {#each Object.entries(STATUS).filter(([key]) => !NO_FILTER.has(key)) as [key, status]}
           {#if counts[key]}
             <option value={key}>{status.label} ({counts[key]})</option>
           {/if}
