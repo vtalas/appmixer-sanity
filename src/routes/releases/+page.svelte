@@ -129,6 +129,7 @@
     { key: 'ready', label: 'Ready', title: 'To release, and every tracked pull request is ready on the project', box: 'bg-emerald-50 hover:bg-emerald-100', num: 'text-emerald-700', text: 'text-emerald-700 font-medium', ring: 'ring-emerald-500' },
     { key: 'nodocs', label: 'No docs', title: 'To release, without a merged page on docs.appmixer.com (info only — does not block the release)', box: 'bg-sky-50 hover:bg-sky-100', num: 'text-sky-700', text: 'text-sky-700 font-medium', ring: 'ring-sky-500', hideEmpty: true },
     { key: 'pending', label: 'In release PR', title: 'Already in the open release PR', box: 'bg-indigo-50 hover:bg-indigo-100', num: 'text-indigo-700', text: 'text-indigo-600 font-medium', ring: 'ring-indigo-500', hideEmpty: true },
+    { key: 'pre-release', label: 'Pre-release', title: 'Connectors in the pipeline: open new connector issues with an appmixer:* label (on the issue or its PR)', box: 'bg-teal-50 hover:bg-teal-100', num: 'text-teal-700', text: 'text-teal-700 font-medium', ring: 'ring-teal-500' },
     { key: 'behind', label: 'Release ahead', box: 'bg-purple-50 hover:bg-purple-100', num: 'text-purple-700', text: 'text-purple-600 font-medium', ring: 'ring-purple-500' },
     { key: 'master-only', label: 'Release only', box: 'hover:bg-muted/50', num: 'text-muted-foreground', text: 'text-muted-foreground', ring: 'ring-gray-400' },
     { key: 'same', label: 'In sync', box: 'hover:bg-muted/50', num: 'text-muted-foreground', text: 'text-muted-foreground', ring: 'ring-gray-400' },
@@ -291,13 +292,14 @@
       if (lacksDocs(c)) result.nodocs++;
       if (c.inPr) result.pending++;
     }
+    result['pre-release'] = prerelease.items.length;
     return result;
   });
 
   const filtered = $derived(
     connectors.filter((c) => {
       const inView =
-        view === 'all' ||
+        (view === 'all' ||
         (view === 'release'
           ? c.releasable
           : view === 'ready'
@@ -306,7 +308,8 @@
               ? lacksDocs(c)
               : view === 'pending'
               ? !!c.inPr
-              : c.status === view);
+              : c.status === view)) &&
+        view !== 'pre-release';
       const q = searchQuery.trim().toLowerCase();
       return (
         inView &&
@@ -562,7 +565,7 @@
             : ''}"
           title={view === tile.key ? 'Click to show all connectors' : tile.title || STATUS[tile.key]?.title}
         >
-          <div class="text-2xl font-bold {tile.num}">{counts[tile.key] || 0}</div>
+          <div class="text-2xl font-bold {tile.num}">{tile.key === 'pre-release' && prerelease.loading ? '…' : counts[tile.key] || 0}</div>
           <div class="text-xs {tile.text}">{tile.label}</div>
         </button>
       {/each}
@@ -580,6 +583,7 @@
           <option value="nodocs">No docs ({counts.nodocs})</option>
         {/if}
         <option value="all">All connectors ({counts.all})</option>
+        <option value="pre-release">Pre-release ({prerelease.loading ? '…' : counts['pre-release']})</option>
         {#if counts.pending}
           <option value="pending">In release PR ({counts.pending})</option>
         {/if}
@@ -589,6 +593,7 @@
           {/if}
         {/each}
       </select>
+      {#if view !== 'pre-release'}
       <select
         bind:value={releaseType}
         class="h-10 rounded-md border border-input bg-background px-3 text-sm"
@@ -599,8 +604,109 @@
           <option value={key}>{STATUS[key].label} ({counts[key] || 0})</option>
         {/each}
       </select>
+      {/if}
     </div>
 
+    {#if view === 'pre-release'}
+    <!-- Pre-release: connectors in the pipeline -->
+    <div class="space-y-2">
+      <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+                    <p class="text-sm text-muted-foreground">
+            Pre-release — open <code>new connector</code> issues named by an <code>appmixer:*</code> label — on the
+            issue, or on the pull request linked to it
+          </p>
+        </div>
+        {#if !prerelease.loading && prerelease.unnamed > 0}
+          <a href={unnamedSearchUrl} target="_blank" rel="noopener noreferrer" class="text-xs text-muted-foreground hover:underline" title="Open new connector issues with no appmixer:* label on the issue or a linked pull request">
+            + {prerelease.unnamed} issues without a connector label
+          </a>
+        {/if}
+      </div>
+
+      {#if prerelease.error}
+        <div class="bg-amber-50 border border-amber-200 rounded-lg px-4 py-2 text-xs text-amber-800">{prerelease.error}</div>
+      {/if}
+
+      {#if prerelease.loading}
+        <div class="flex items-center gap-2 text-sm text-muted-foreground py-4">
+          <RefreshCw size={14} class="animate-spin" /> Loading the pipeline...
+        </div>
+      {:else if prereleaseItems.length === 0}
+        <div class="text-center py-6 border rounded-lg bg-muted/50 text-sm text-muted-foreground">
+          {searchQuery ? 'No pipeline connectors match the search' : 'No connectors in the pipeline'}
+        </div>
+      {:else}
+        <div class="border rounded-lg overflow-x-auto">
+          <table class="w-full text-sm">
+            <thead class="bg-muted/40 border-b text-left text-xs text-muted-foreground">
+              <tr>
+                <th class="px-3 py-2 font-medium">Connector</th>
+                <th class="px-3 py-2 font-medium">Issue</th>
+                <th class="px-3 py-2 font-medium">
+                  <a href={data.project.url} target="_blank" rel="noopener noreferrer" class="hover:underline">Project</a>
+                </th>
+                <th class="px-3 py-2 font-medium">Pull request</th>
+                <th class="px-3 py-2 font-medium" title="Version of the connector on {data.source.branch}, if it is there already">{data.source.branch}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each prereleaseItems as item (item.issue.number)}
+                <tr class="border-b last:border-b-0 hover:bg-muted/30">
+                  <td class="px-3 py-2 whitespace-nowrap">
+                    {#each item.labels as label, i (label)}
+                      <a
+                        href={labelSearchUrl(label)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="font-medium hover:underline block"
+                        title={`${label}${item.via === 'pr' ? ' (label of the pull request)' : ''} — everything in the org with this label`}
+                      >{item.connectors[i]}</a>
+                    {/each}
+                  </td>
+                  <td class="px-3 py-2">
+                    <a href={item.issue.url} target="_blank" rel="noopener noreferrer" class="hover:underline">
+                      <span class="text-muted-foreground">#{item.issue.number}</span>
+                      {item.issue.title}
+                    </a>
+                  </td>
+                  <td class="px-3 py-2 whitespace-nowrap">
+                    {#if item.status}
+                      <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold border {projectStatusClass(item.status)}">{item.status}</span>
+                    {:else}
+                      <span class="text-xs text-muted-foreground" title={item.status === undefined ? 'Not on the project' : 'On the project, no status'}>
+                        {item.status === undefined ? 'not on the project' : 'No status'}
+                      </span>
+                    {/if}
+                  </td>
+                  <td class="px-3 py-2 whitespace-nowrap">
+                    {#each item.prs as pr (pr.url)}
+                      <a
+                        href={pr.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="mr-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold border {PR_STATE[pr.state] || PR_STATE.OPEN}"
+                        title={`${pr.repo}#${pr.number}: ${pr.title} (${pr.state.toLowerCase()})`}
+                      >
+                        <GitPullRequest size={11} /> #{pr.number}
+                      </a>
+                    {:else}
+                      <span class="text-xs text-muted-foreground">—</span>
+                    {/each}
+                  </td>
+                  <td class="px-3 py-2 font-mono text-xs whitespace-nowrap">
+                    {#each item.connectors as name (name)}
+                      <div class={devVersions[name] ? '' : 'text-muted-foreground'}>{devVersions[name] || '—'}</div>
+                    {/each}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+    </div>
+    {:else}
     <p class="text-sm text-muted-foreground">
       {filtered.length} connector{filtered.length !== 1 ? 's' : ''}
       {#if !data.isAdmin}
@@ -977,106 +1083,7 @@
         </table>
       </div>
     {/if}
-
-    <!-- Pre-release: connectors in the pipeline -->
-    <div class="space-y-2 pt-2">
-      <div class="flex flex-wrap items-baseline justify-between gap-2">
-        <div>
-          <h2 class="text-xl font-semibold">Pre-release</h2>
-          <p class="text-sm text-muted-foreground">
-            Open <code>new connector</code> issues named by an <code>appmixer:*</code> label — on the
-            issue, or on the pull request linked to it
-          </p>
-        </div>
-        {#if !prerelease.loading && prerelease.unnamed > 0}
-          <a href={unnamedSearchUrl} target="_blank" rel="noopener noreferrer" class="text-xs text-muted-foreground hover:underline" title="Open new connector issues with no appmixer:* label on the issue or a linked pull request">
-            + {prerelease.unnamed} issues without a connector label
-          </a>
-        {/if}
-      </div>
-
-      {#if prerelease.error}
-        <div class="bg-amber-50 border border-amber-200 rounded-lg px-4 py-2 text-xs text-amber-800">{prerelease.error}</div>
-      {/if}
-
-      {#if prerelease.loading}
-        <div class="flex items-center gap-2 text-sm text-muted-foreground py-4">
-          <RefreshCw size={14} class="animate-spin" /> Loading the pipeline...
-        </div>
-      {:else if prereleaseItems.length === 0}
-        <div class="text-center py-6 border rounded-lg bg-muted/50 text-sm text-muted-foreground">
-          {searchQuery ? 'No pipeline connectors match the search' : 'No connectors in the pipeline'}
-        </div>
-      {:else}
-        <div class="border rounded-lg overflow-x-auto">
-          <table class="w-full text-sm">
-            <thead class="bg-muted/40 border-b text-left text-xs text-muted-foreground">
-              <tr>
-                <th class="px-3 py-2 font-medium">Connector</th>
-                <th class="px-3 py-2 font-medium">Issue</th>
-                <th class="px-3 py-2 font-medium">
-                  <a href={data.project.url} target="_blank" rel="noopener noreferrer" class="hover:underline">Project</a>
-                </th>
-                <th class="px-3 py-2 font-medium">Pull request</th>
-                <th class="px-3 py-2 font-medium" title="Version of the connector on {data.source.branch}, if it is there already">{data.source.branch}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each prereleaseItems as item (item.issue.number)}
-                <tr class="border-b last:border-b-0 hover:bg-muted/30">
-                  <td class="px-3 py-2 whitespace-nowrap">
-                    {#each item.labels as label, i (label)}
-                      <a
-                        href={labelSearchUrl(label)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="font-medium hover:underline block"
-                        title={`${label}${item.via === 'pr' ? ' (label of the pull request)' : ''} — everything in the org with this label`}
-                      >{item.connectors[i]}</a>
-                    {/each}
-                  </td>
-                  <td class="px-3 py-2">
-                    <a href={item.issue.url} target="_blank" rel="noopener noreferrer" class="hover:underline">
-                      <span class="text-muted-foreground">#{item.issue.number}</span>
-                      {item.issue.title}
-                    </a>
-                  </td>
-                  <td class="px-3 py-2 whitespace-nowrap">
-                    {#if item.status}
-                      <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold border {projectStatusClass(item.status)}">{item.status}</span>
-                    {:else}
-                      <span class="text-xs text-muted-foreground" title={item.status === undefined ? 'Not on the project' : 'On the project, no status'}>
-                        {item.status === undefined ? 'not on the project' : 'No status'}
-                      </span>
-                    {/if}
-                  </td>
-                  <td class="px-3 py-2 whitespace-nowrap">
-                    {#each item.prs as pr (pr.url)}
-                      <a
-                        href={pr.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="mr-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold border {PR_STATE[pr.state] || PR_STATE.OPEN}"
-                        title={`${pr.repo}#${pr.number}: ${pr.title} (${pr.state.toLowerCase()})`}
-                      >
-                        <GitPullRequest size={11} /> #{pr.number}
-                      </a>
-                    {:else}
-                      <span class="text-xs text-muted-foreground">—</span>
-                    {/each}
-                  </td>
-                  <td class="px-3 py-2 font-mono text-xs whitespace-nowrap">
-                    {#each item.connectors as name (name)}
-                      <div class={devVersions[name] ? '' : 'text-muted-foreground'}>{devVersions[name] || '—'}</div>
-                    {/each}
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      {/if}
-    </div>
+    {/if}
 
     <!-- Selection bar -->
     {#if data.isAdmin && selectedConnectors.length > 0}
