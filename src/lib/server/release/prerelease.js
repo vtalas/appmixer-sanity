@@ -39,7 +39,7 @@ function searchQuery(repo, label, after) {
   search(type: ISSUE, first: ${PAGE_SIZE}, query: ${str(q)}${after ? `, after: ${str(after)}` : ''}) {
     pageInfo { hasNextPage endCursor }
     nodes { ... on Issue {
-      number title url createdAt
+      number title url createdAt updatedAt
       labels(first: 30) { nodes { name } }
       closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes {
         number title url state isDraft
@@ -48,7 +48,7 @@ function searchQuery(repo, label, after) {
       } }
       projectItems(first: 10) { nodes {
         project { number owner { ... on Organization { login } ... on User { login } } }
-        fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+        fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name updatedAt } }
       } }
     } }
   }
@@ -91,8 +91,16 @@ export function describeIssue(issue, project) {
     connectors: labels.map(connectorOfLabel),
     labels,
     via,
-    issue: { number: issue.number, title: issue.title, url: issue.url, createdAt: issue.createdAt },
+    issue: {
+      number: issue.number,
+      title: issue.title,
+      url: issue.url,
+      createdAt: issue.createdAt,
+      updatedAt: issue.updatedAt
+    },
     status: item ? item.fieldValueByName?.name || null : undefined,
+    // when the card last moved on the project (the latest step of its history)
+    movedAt: item?.fieldValueByName?.updatedAt || null,
     prs: prs.map(({ labels: _, ...pr }) => pr)
   };
 }

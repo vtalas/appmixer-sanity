@@ -146,12 +146,16 @@
   let view = $state(params.get('view') || 'release');
   let searchQuery = $state(params.get('q') || '');
   let releaseType = $state(RELEASE_TYPES.includes(params.get('type')) ? params.get('type') : '');
+  // Order of the pre-release table: pipeline stage, last move on the project, last issue update
+  const PRERELEASE_SORTS = { stage: 'Pipeline stage', moved: 'Last move', updated: 'Last updated' };
+  let prereleaseSort = $state(params.get('sort') in PRERELEASE_SORTS ? params.get('sort') : 'stage');
 
   let initialized = false;
   $effect(() => {
     const v = view;
     const q = searchQuery;
     const type = releaseType;
+    const sort = prereleaseSort;
     if (!initialized) {
       initialized = true;
       return;
@@ -161,6 +165,7 @@
     v !== 'release' ? sp.set('view', v) : sp.delete('view');
     q ? sp.set('q', q) : sp.delete('q');
     type ? sp.set('type', type) : sp.delete('type');
+    sort !== 'stage' ? sp.set('sort', sort) : sp.delete('sort');
     goto(url.pathname + (sp.toString() ? '?' + sp.toString() : ''), {
       replaceState: true,
       keepFocus: true,
@@ -262,7 +267,12 @@
         const q = searchQuery.trim().toLowerCase();
         return !q || item.connectors.some((name) => name.toLowerCase().includes(q)) || item.issue.title.toLowerCase().includes(q);
       })
-      .sort((a, b) => pipelineRank(a.status) - pipelineRank(b.status) || b.issue.number - a.issue.number)
+      .sort((a, b) => {
+        const newest = (x, y) => (y || '').localeCompare(x || '');
+        if (prereleaseSort === 'moved') return newest(a.movedAt, b.movedAt) || b.issue.number - a.issue.number;
+        if (prereleaseSort === 'updated') return newest(a.issue.updatedAt, b.issue.updatedAt);
+        return pipelineRank(a.status) - pipelineRank(b.status) || b.issue.number - a.issue.number;
+      })
   );
   const labelSearchUrl = (label) =>
     `https://github.com/search?type=issues&q=${encodeURIComponent(`org:Appmixer-ai label:"${label}"`)}`;
@@ -593,7 +603,17 @@
           {/if}
         {/each}
       </select>
-      {#if view !== 'pre-release'}
+      {#if view === 'pre-release'}
+        <select
+          bind:value={prereleaseSort}
+          class="h-10 rounded-md border border-input bg-background px-3 text-sm"
+          title="Order: pipeline stage, the card's last move on the project, or the issue's last update"
+        >
+          {#each Object.entries(PRERELEASE_SORTS) as [key, label]}
+            <option value={key}>Sort: {label}</option>
+          {/each}
+        </select>
+      {:else}
       <select
         bind:value={releaseType}
         class="h-10 rounded-md border border-input bg-background px-3 text-sm"
@@ -673,10 +693,14 @@
                       <span class="text-muted-foreground">#{item.issue.number}</span>
                       {item.issue.title}
                     </a>
+                    <span class="ml-1 text-xs text-muted-foreground whitespace-nowrap" title={`Issue updated ${item.issue.updatedAt}`}>· {formatRelativeTime(item.issue.updatedAt)}</span>
                   </td>
                   <td class="px-3 py-2 whitespace-nowrap">
                     {#if item.status}
                       <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold border {projectStatusClass(item.status)}">{item.status}</span>
+                      {#if item.movedAt}
+                        <span class="ml-1 text-xs text-muted-foreground" title={`Moved to ${item.status} ${item.movedAt}`}>{formatRelativeTime(item.movedAt)}</span>
+                      {/if}
                     {:else}
                       <span class="text-xs text-muted-foreground" title={item.status === undefined ? 'Not on the project' : 'On the project, no status'}>
                         {item.status === undefined ? 'not on the project' : 'No status'}
