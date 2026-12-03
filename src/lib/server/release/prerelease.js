@@ -25,7 +25,9 @@ const str = (value) => JSON.stringify(String(value));
 
 /** `appmixer:microsoft:dynamics` → `microsoft/dynamics` */
 export function connectorOfLabel(label) {
-  return label.startsWith(LABEL_PREFIX) ? label.slice(LABEL_PREFIX.length).replace(/:/g, '/') : null;
+  return label.startsWith(LABEL_PREFIX)
+    ? label.slice(LABEL_PREFIX.length).replace(/:/g, '/')
+    : null;
 }
 
 const connectorLabels = (labels) =>
@@ -73,13 +75,16 @@ export function describeIssue(issue, project) {
   let via = 'issue';
   if (!labels.length) {
     const open = prs.filter((pr) => pr.state === 'OPEN' || pr.state === 'DRAFT');
-    labels = [...new Set((open.some((pr) => pr.labels.length) ? open : prs).flatMap((pr) => pr.labels))];
+    labels = [
+      ...new Set((open.some((pr) => pr.labels.length) ? open : prs).flatMap((pr) => pr.labels))
+    ];
     via = 'pr';
   }
   if (!labels.length) return null;
 
   const item = (issue.projectItems?.nodes || []).find(
-    (node) => node.project?.number === project.number && node.project?.owner?.login === project.owner
+    (node) =>
+      node.project?.number === project.number && node.project?.owner?.login === project.owner
   );
 
   return {
