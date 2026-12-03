@@ -16,6 +16,7 @@ import { getBundleBlobs, saveBundleBlobs } from '$lib/db/release.js';
 import { parseVersion, compareParsed } from './version.js';
 import { loadReadiness } from './readiness.js';
 import { loadDocs } from './docs.js';
+import { loadPrerelease } from './prerelease.js';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 export const CONNECTORS_ROOT = 'src/appmixer/';
@@ -580,14 +581,39 @@ function releaseDocs(token, connectors) {
 }
 
 /**
+ * Connectors in the pipeline that dev doesn't have yet (see prerelease.js) —
+ * open `new connector` issues of the release repo named by an `appmixer:*`
+ * label. Never rejects.
+ * @param {string} token
+ */
+async function releasePrerelease(token) {
+  const { target, project } = getReleaseConfig();
+  try {
+    return await loadPrerelease({
+      graphql: (query) => githubRequest(token, 'POST', '/graphql', { query }),
+      repo: env.PRERELEASE_ISSUES_REPO || target.fullName,
+      label: env.PRERELEASE_LABEL || 'new connector',
+      project
+    });
+  } catch (e) {
+    console.error('Pre-release lookup failed:', e);
+    return { items: [], unnamed: 0, error: /** @type {any} */ (e)?.message || 'Pre-release lookup failed' };
+  }
+}
+
+/**
  * Comparison for the /releases page and GET /api/releases.
  * @param {string} userId - User ID (email); their GitHub token overrides the env token
  * @param {{readiness?: boolean, docs?: boolean}} [options] - `readiness` adds a
  *   **promise** of the release readiness: the page streams it in after the
  *   comparison (it costs several seconds of GitHub GraphQL calls), the API
- *   awaits it; `docs` adds a promise of the docs pages the same way
+ *   awaits it; `docs` adds a promise of the docs pages the same way, and
+ *   `prerelease` a promise of the connectors still in the pipeline
  */
-export async function compareReleases(userId, { readiness = false, docs = false } = {}) {
+export async function compareReleases(
+  userId,
+  { readiness = false, docs = false, prerelease = false } = {}
+) {
   const { token } = await getGitHubConfig(userId);
   const state = await loadReleaseState(token);
   const { project, readyStatuses } = getReleaseConfig();
@@ -600,7 +626,8 @@ export async function compareReleases(userId, { readiness = false, docs = false 
     connectors: state.connectors,
     namespaces: state.namespaces,
     ...(readiness ? { readiness: releaseReadiness(token, state.connectors) } : {}),
-    ...(docs ? { docs: releaseDocs(token, state.connectors) } : {})
+    ...(docs ? { docs: releaseDocs(token, state.connectors) } : {}),
+    ...(prerelease ? { prerelease: releasePrerelease(token) } : {})
   };
 }
 

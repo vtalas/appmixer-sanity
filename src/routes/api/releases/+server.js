@@ -8,7 +8,9 @@ import { releaseConnectors, ReleaseError } from '$lib/server/release/publish.js'
  * Release branch (appmixer-components master) vs dev (appmixer-connectors):
  * per connector both versions, the release status and the changed files, plus
  * `readiness` — the project status of the PRs each releasable connector ships,
- * and `docs` — each connector's page on docs.appmixer.com (info only).
+ * `docs` — each connector's page on docs.appmixer.com (info only), and
+ * `prerelease` — connectors in the pipeline (open `new connector` issues with
+ * an `appmixer:*` label) that dev doesn't have yet.
  */
 export async function GET({ locals }) {
   const session = await locals.auth();
@@ -17,11 +19,12 @@ export async function GET({ locals }) {
   }
 
   try {
-    const comparison = await compareReleases(session.user.email, { readiness: true, docs: true });
+    const comparison = await compareReleases(session.user.email, { readiness: true, docs: true, prerelease: true });
     return json({
       ...comparison,
       readiness: await comparison.readiness,
-      docs: await comparison.docs
+      docs: await comparison.docs,
+      prerelease: await comparison.prerelease
     });
   } catch (e) {
     console.error('Release comparison failed:', e);
