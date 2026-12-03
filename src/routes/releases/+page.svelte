@@ -129,25 +129,28 @@
     { key: 'ready', label: 'Ready', title: 'To release, and every tracked pull request is ready on the project', box: 'bg-emerald-50 hover:bg-emerald-100', num: 'text-emerald-700', text: 'text-emerald-700 font-medium', ring: 'ring-emerald-500' },
     { key: 'nodocs', label: 'No docs', title: 'To release, without a merged page on docs.appmixer.com (info only — does not block the release)', box: 'bg-sky-50 hover:bg-sky-100', num: 'text-sky-700', text: 'text-sky-700 font-medium', ring: 'ring-sky-500', hideEmpty: true },
     { key: 'pending', label: 'In release PR', title: 'Already in the open release PR', box: 'bg-indigo-50 hover:bg-indigo-100', num: 'text-indigo-700', text: 'text-indigo-600 font-medium', ring: 'ring-indigo-500', hideEmpty: true },
-    { key: 'new', label: 'New', box: 'bg-blue-50 hover:bg-blue-100', num: 'text-blue-700', text: 'text-blue-600 font-medium', ring: 'ring-blue-500' },
     { key: 'behind', label: 'Release ahead', box: 'bg-purple-50 hover:bg-purple-100', num: 'text-purple-700', text: 'text-purple-600 font-medium', ring: 'ring-purple-500' },
     { key: 'master-only', label: 'Release only', box: 'hover:bg-muted/50', num: 'text-muted-foreground', text: 'text-muted-foreground', ring: 'ring-gray-400' },
     { key: 'same', label: 'In sync', box: 'hover:bg-muted/50', num: 'text-muted-foreground', text: 'text-muted-foreground', ring: 'ring-gray-400' },
     { key: 'invalid', label: 'Invalid version', box: 'bg-red-50 hover:bg-red-100', num: 'text-red-700', text: 'text-red-600 font-medium', ring: 'ring-red-500', hideEmpty: true }
   ];
 
-  // Version statuses with no filter of their own — the Status column shows them
-  const NO_FILTER = new Set(['major', 'minor', 'patch', 'drift']);
+  // Release types get their own select; Unbumped has no filter — the Status
+  // column shows them all
+  const RELEASE_TYPES = ['new', 'major', 'minor', 'patch'];
+  const NO_FILTER = new Set([...RELEASE_TYPES, 'drift']);
 
   // Filters from/to URL params
   const params = $page.url.searchParams;
   let view = $state(params.get('view') || 'release');
   let searchQuery = $state(params.get('q') || '');
+  let releaseType = $state(RELEASE_TYPES.includes(params.get('type')) ? params.get('type') : '');
 
   let initialized = false;
   $effect(() => {
     const v = view;
     const q = searchQuery;
+    const type = releaseType;
     if (!initialized) {
       initialized = true;
       return;
@@ -156,6 +159,7 @@
     const sp = url.searchParams;
     v !== 'release' ? sp.set('view', v) : sp.delete('view');
     q ? sp.set('q', q) : sp.delete('q');
+    type ? sp.set('type', type) : sp.delete('type');
     goto(url.pathname + (sp.toString() ? '?' + sp.toString() : ''), {
       replaceState: true,
       keepFocus: true,
@@ -304,7 +308,11 @@
               ? !!c.inPr
               : c.status === view);
       const q = searchQuery.trim().toLowerCase();
-      return inView && (!q || c.name.toLowerCase().includes(q));
+      return (
+        inView &&
+        (!releaseType || c.status === releaseType) &&
+        (!q || c.name.toLowerCase().includes(q))
+      );
     })
   );
 
@@ -581,6 +589,16 @@
           {/if}
         {/each}
       </select>
+      <select
+        bind:value={releaseType}
+        class="h-10 rounded-md border border-input bg-background px-3 text-sm"
+        title="Release type — combines with the filter on the left"
+      >
+        <option value="">All release types</option>
+        {#each RELEASE_TYPES as key}
+          <option value={key}>{STATUS[key].label} ({counts[key] || 0})</option>
+        {/each}
+      </select>
     </div>
 
     <p class="text-sm text-muted-foreground">
@@ -626,7 +644,7 @@
     {#if filtered.length === 0}
       <div class="text-center py-12 border rounded-lg bg-muted/50">
         <p class="text-muted-foreground">
-          {view === 'release' ? 'Nothing to release — the release branch is up to date' : 'No connectors match the current filters'}
+          {view === 'release' && !releaseType && !searchQuery ? 'Nothing to release — the release branch is up to date' : 'No connectors match the current filters'}
         </p>
       </div>
     {:else}
