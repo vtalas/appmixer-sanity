@@ -129,26 +129,33 @@
     { key: 'ready', label: 'Ready', title: 'To release, and every tracked pull request is ready on the project', box: 'bg-emerald-50 hover:bg-emerald-100', num: 'text-emerald-700', text: 'text-emerald-700 font-medium', ring: 'ring-emerald-500' },
     { key: 'nodocs', label: 'No docs', title: 'To release, without a merged page on docs.appmixer.com (info only — does not block the release)', box: 'bg-sky-50 hover:bg-sky-100', num: 'text-sky-700', text: 'text-sky-700 font-medium', ring: 'ring-sky-500', hideEmpty: true },
     { key: 'pending', label: 'In release PR', title: 'Already in the open release PR', box: 'bg-indigo-50 hover:bg-indigo-100', num: 'text-indigo-700', text: 'text-indigo-600 font-medium', ring: 'ring-indigo-500', hideEmpty: true },
-    { key: 'new', label: 'New', box: 'bg-blue-50 hover:bg-blue-100', num: 'text-blue-700', text: 'text-blue-600 font-medium', ring: 'ring-blue-500' },
-    { key: 'major', label: 'Major', box: 'bg-red-50 hover:bg-red-100', num: 'text-red-700', text: 'text-red-600 font-medium', ring: 'ring-red-500' },
-    { key: 'minor', label: 'Minor', box: 'bg-amber-50 hover:bg-amber-100', num: 'text-amber-700', text: 'text-amber-600 font-medium', ring: 'ring-amber-500' },
-    { key: 'patch', label: 'Patch', box: 'bg-green-50 hover:bg-green-100', num: 'text-green-700', text: 'text-green-600 font-medium', ring: 'ring-green-500' },
-    { key: 'drift', label: 'Unbumped', box: 'bg-yellow-50 hover:bg-yellow-100', num: 'text-yellow-700', text: 'text-yellow-700 font-medium', ring: 'ring-yellow-500' },
+    { key: 'pre-release', label: 'Pre-release', title: 'Connectors in the pipeline: open new connector issues with an appmixer:* label (on the issue or its PR)', box: 'bg-teal-50 hover:bg-teal-100', num: 'text-teal-700', text: 'text-teal-700 font-medium', ring: 'ring-teal-500' },
     { key: 'behind', label: 'Release ahead', box: 'bg-purple-50 hover:bg-purple-100', num: 'text-purple-700', text: 'text-purple-600 font-medium', ring: 'ring-purple-500' },
     { key: 'master-only', label: 'Release only', box: 'hover:bg-muted/50', num: 'text-muted-foreground', text: 'text-muted-foreground', ring: 'ring-gray-400' },
     { key: 'same', label: 'In sync', box: 'hover:bg-muted/50', num: 'text-muted-foreground', text: 'text-muted-foreground', ring: 'ring-gray-400' },
     { key: 'invalid', label: 'Invalid version', box: 'bg-red-50 hover:bg-red-100', num: 'text-red-700', text: 'text-red-600 font-medium', ring: 'ring-red-500', hideEmpty: true }
   ];
 
+  // Release types get their own select; Unbumped has no filter — the Status
+  // column shows them all
+  const RELEASE_TYPES = ['new', 'major', 'minor', 'patch'];
+  const NO_FILTER = new Set([...RELEASE_TYPES, 'drift']);
+
   // Filters from/to URL params
   const params = $page.url.searchParams;
   let view = $state(params.get('view') || 'release');
   let searchQuery = $state(params.get('q') || '');
+  let releaseType = $state(RELEASE_TYPES.includes(params.get('type')) ? params.get('type') : '');
+  // Order of the pre-release table: pipeline stage, last move on the project, last issue update
+  const PRERELEASE_SORTS = { stage: 'Pipeline stage', moved: 'Last move', updated: 'Last updated' };
+  let prereleaseSort = $state(params.get('sort') in PRERELEASE_SORTS ? params.get('sort') : 'stage');
 
   let initialized = false;
   $effect(() => {
     const v = view;
     const q = searchQuery;
+    const type = releaseType;
+    const sort = prereleaseSort;
     if (!initialized) {
       initialized = true;
       return;
@@ -157,6 +164,8 @@
     const sp = url.searchParams;
     v !== 'release' ? sp.set('view', v) : sp.delete('view');
     q ? sp.set('q', q) : sp.delete('q');
+    type ? sp.set('type', type) : sp.delete('type');
+    sort !== 'stage' ? sp.set('sort', sort) : sp.delete('sort');
     goto(url.pathname + (sp.toString() ? '?' + sp.toString() : ''), {
       replaceState: true,
       keepFocus: true,
@@ -211,6 +220,66 @@
       stale = true;
     };
   });
+  // Connectors in the pipeline, streamed in the same way (data.prerelease is a promise)
+  let prerelease = $state({ loading: !!data.prerelease, items: [], unnamed: 0, error: null, docs: {} });
+  $effect(() => {
+    const pending = data.prerelease;
+    if (!pending) {
+      prerelease = { loading: false, items: [], unnamed: 0, error: null, docs: {} };
+      return;
+    }
+    let stale = false;
+    prerelease = { loading: true, items: [], unnamed: 0, error: null, docs: {} };
+    Promise.resolve(pending)
+      .then((r) => {
+        if (!stale) prerelease = { loading: false, items: r.items || [], unnamed: r.unnamed || 0, error: r.error, docs: r.docs || {}, docsError: r.docsError };
+      })
+      .catch((e) => {
+        if (!stale) prerelease = { loading: false, items: [], unnamed: 0, error: e?.message || 'Pre-release lookup failed', docs: {} };
+      });
+    return () => {
+      stale = true;
+    };
+  });
+  // Pipeline order of the project statuses: furthest along first
+  const PIPELINE = ['Ready to merge', 'Done', 'Doc&Verification 🤖', 'Testing 🤖', 'Review 🤖', 'In Progress 🤖', 'Needs input', 'Todo', 'Planning', 'Backlog', 'Parked', 'Released', 'Deprecated'];
+  const pipelineRank = (status) => {
+    const index = PIPELINE.indexOf(status);
+    return index === -1 ? PIPELINE.length : index;
+  };
+  function projectStatusClass(status) {
+    if (status === 'Done' || status === 'Ready to merge' || status === 'Released') return READINESS.ready.class;
+    if (status === 'Needs input') return 'bg-amber-100 text-amber-800 border-amber-200';
+    if (status?.includes('🤖')) return 'bg-blue-100 text-blue-800 border-blue-200';
+    if (status === 'Parked' || status === 'Deprecated') return 'bg-gray-100 text-gray-500 border-gray-200';
+    return 'bg-slate-50 text-slate-700 border-slate-200';
+  }
+  const PR_STATE = {
+    OPEN: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    DRAFT: 'bg-gray-50 text-gray-600 border-gray-300 border-dashed',
+    MERGED: 'bg-purple-50 text-purple-800 border-purple-200',
+    CLOSED: 'bg-gray-50 text-gray-400 border-gray-200 line-through'
+  };
+  const devVersions = $derived(Object.fromEntries(connectors.map((c) => [c.name, c.devVersion])));
+  const prereleaseItems = $derived(
+    prerelease.items
+      .filter((item) => {
+        const q = searchQuery.trim().toLowerCase();
+        return !q || item.connectors.some((name) => name.toLowerCase().includes(q)) || item.issue.title.toLowerCase().includes(q);
+      })
+      .sort((a, b) => {
+        const newest = (x, y) => (y || '').localeCompare(x || '');
+        if (prereleaseSort === 'moved') return newest(a.movedAt, b.movedAt) || b.issue.number - a.issue.number;
+        if (prereleaseSort === 'updated') return newest(a.issue.updatedAt, b.issue.updatedAt);
+        return pipelineRank(a.status) - pipelineRank(b.status) || b.issue.number - a.issue.number;
+      })
+  );
+  const labelSearchUrl = (label) =>
+    `https://github.com/search?type=issues&q=${encodeURIComponent(`org:Appmixer-ai label:"${label}"`)}`;
+  const unnamedSearchUrl = $derived(
+    `https://github.com/${data.target?.repo}/issues?q=${encodeURIComponent('is:issue is:open label:"new connector"')}`
+  );
+
   // Releasable without a merged page — unknown while loading or when the sitemap failed
   const lacksDocs = (c) => {
     const state = docs.connectors[c.name]?.state;
@@ -233,13 +302,14 @@
       if (lacksDocs(c)) result.nodocs++;
       if (c.inPr) result.pending++;
     }
+    result['pre-release'] = prerelease.items.length;
     return result;
   });
 
   const filtered = $derived(
     connectors.filter((c) => {
       const inView =
-        view === 'all' ||
+        (view === 'all' ||
         (view === 'release'
           ? c.releasable
           : view === 'ready'
@@ -248,9 +318,14 @@
               ? lacksDocs(c)
               : view === 'pending'
               ? !!c.inPr
-              : c.status === view);
+              : c.status === view)) &&
+        view !== 'pre-release';
       const q = searchQuery.trim().toLowerCase();
-      return inView && (!q || c.name.toLowerCase().includes(q));
+      return (
+        inView &&
+        (!releaseType || c.status === releaseType) &&
+        (!q || c.name.toLowerCase().includes(q))
+      );
     })
   );
 
@@ -500,7 +575,7 @@
             : ''}"
           title={view === tile.key ? 'Click to show all connectors' : tile.title || STATUS[tile.key]?.title}
         >
-          <div class="text-2xl font-bold {tile.num}">{counts[tile.key] || 0}</div>
+          <div class="text-2xl font-bold {tile.num}">{tile.key === 'pre-release' && prerelease.loading ? '…' : counts[tile.key] || 0}</div>
           <div class="text-xs {tile.text}">{tile.label}</div>
         </button>
       {/each}
@@ -518,17 +593,171 @@
           <option value="nodocs">No docs ({counts.nodocs})</option>
         {/if}
         <option value="all">All connectors ({counts.all})</option>
+        <option value="pre-release">Pre-release ({prerelease.loading ? '…' : counts['pre-release']})</option>
         {#if counts.pending}
           <option value="pending">In release PR ({counts.pending})</option>
         {/if}
-        {#each Object.entries(STATUS) as [key, status]}
+        {#each Object.entries(STATUS).filter(([key]) => !NO_FILTER.has(key)) as [key, status]}
           {#if counts[key]}
             <option value={key}>{status.label} ({counts[key]})</option>
           {/if}
         {/each}
       </select>
+      {#if view === 'pre-release'}
+        <select
+          bind:value={prereleaseSort}
+          class="h-10 rounded-md border border-input bg-background px-3 text-sm"
+          title="Order: pipeline stage, the card's last move on the project, or the issue's last update"
+        >
+          {#each Object.entries(PRERELEASE_SORTS) as [key, label]}
+            <option value={key}>Sort: {label}</option>
+          {/each}
+        </select>
+      {:else}
+      <select
+        bind:value={releaseType}
+        class="h-10 rounded-md border border-input bg-background px-3 text-sm"
+        title="Release type — combines with the filter on the left"
+      >
+        <option value="">All release types</option>
+        {#each RELEASE_TYPES as key}
+          <option value={key}>{STATUS[key].label} ({counts[key] || 0})</option>
+        {/each}
+      </select>
+      {/if}
     </div>
 
+    {#if view === 'pre-release'}
+    <!-- Pre-release: connectors in the pipeline -->
+    <div class="space-y-2">
+      <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+                    <p class="text-sm text-muted-foreground">
+            Pre-release — open <code>new connector</code> issues named by an <code>appmixer:*</code> label — on the
+            issue, or on the pull request linked to it
+          </p>
+        </div>
+        {#if !prerelease.loading && prerelease.unnamed > 0}
+          <a href={unnamedSearchUrl} target="_blank" rel="noopener noreferrer" class="text-xs text-muted-foreground hover:underline" title="Open new connector issues with no appmixer:* label on the issue or a linked pull request">
+            + {prerelease.unnamed} issues without a connector label
+          </a>
+        {/if}
+      </div>
+
+      {#if prerelease.error}
+        <div class="bg-amber-50 border border-amber-200 rounded-lg px-4 py-2 text-xs text-amber-800">{prerelease.error}</div>
+      {/if}
+      {#if prerelease.docsError}
+        <div class="bg-muted/40 border rounded-lg px-4 py-2 text-xs text-muted-foreground">Docs check is incomplete: {prerelease.docsError}</div>
+      {/if}
+
+      {#if prerelease.loading}
+        <div class="flex items-center gap-2 text-sm text-muted-foreground py-4">
+          <RefreshCw size={14} class="animate-spin" /> Loading the pipeline...
+        </div>
+      {:else if prereleaseItems.length === 0}
+        <div class="text-center py-6 border rounded-lg bg-muted/50 text-sm text-muted-foreground">
+          {searchQuery ? 'No pipeline connectors match the search' : 'No connectors in the pipeline'}
+        </div>
+      {:else}
+        <div class="border rounded-lg overflow-x-auto">
+          <table class="w-full text-sm">
+            <thead class="bg-muted/40 border-b text-left text-xs text-muted-foreground">
+              <tr>
+                <th class="px-3 py-2 font-medium">Connector</th>
+                <th class="px-3 py-2 font-medium">Issue</th>
+                <th class="px-3 py-2 font-medium">
+                  <a href={data.project.url} target="_blank" rel="noopener noreferrer" class="hover:underline">Project</a>
+                </th>
+                <th class="px-3 py-2 font-medium">Pull request</th>
+                <th class="px-3 py-2 font-medium" title="Page on docs.appmixer.com, or an open docs PR into app-registrations that adds it">Docs</th>
+                <th class="px-3 py-2 font-medium" title="Version of the connector on {data.source.branch}, if it is there already">{data.source.branch}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each prereleaseItems as item (item.issue.number)}
+                <tr class="border-b last:border-b-0 hover:bg-muted/30">
+                  <td class="px-3 py-2 whitespace-nowrap">
+                    {#each item.labels as label, i (label)}
+                      <a
+                        href={labelSearchUrl(label)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="font-medium hover:underline block"
+                        title={`${label}${item.via === 'pr' ? ' (label of the pull request)' : ''} — everything in the org with this label`}
+                      >{item.connectors[i]}</a>
+                    {/each}
+                  </td>
+                  <td class="px-3 py-2">
+                    <a href={item.issue.url} target="_blank" rel="noopener noreferrer" class="hover:underline">
+                      <span class="text-muted-foreground">#{item.issue.number}</span>
+                      {item.issue.title}
+                    </a>
+                    <span class="ml-1 text-xs text-muted-foreground whitespace-nowrap" title={`Issue updated ${item.issue.updatedAt}`}>· {formatRelativeTime(item.issue.updatedAt)}</span>
+                  </td>
+                  <td class="px-3 py-2 whitespace-nowrap">
+                    {#if item.status}
+                      <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold border {projectStatusClass(item.status)}">{item.status}</span>
+                      {#if item.movedAt}
+                        <span class="ml-1 text-xs text-muted-foreground" title={`Moved to ${item.status} ${item.movedAt}`}>{formatRelativeTime(item.movedAt)}</span>
+                      {/if}
+                    {:else}
+                      <span class="text-xs text-muted-foreground" title={item.status === undefined ? 'Not on the project' : 'On the project, no status'}>
+                        {item.status === undefined ? 'not on the project' : 'No status'}
+                      </span>
+                    {/if}
+                  </td>
+                  <td class="px-3 py-2 whitespace-nowrap">
+                    {#each item.prs as pr (pr.url)}
+                      <a
+                        href={pr.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="mr-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold border {PR_STATE[pr.state] || PR_STATE.OPEN}"
+                        title={`${pr.repo}#${pr.number}: ${pr.title} (${pr.state.toLowerCase()})`}
+                      >
+                        <GitPullRequest size={11} /> #{pr.number}
+                      </a>
+                    {:else}
+                      <span class="text-xs text-muted-foreground">—</span>
+                    {/each}
+                  </td>
+                  <td class="px-3 py-2 whitespace-nowrap">
+                    {#each item.connectors as name (name)}
+                      {@const doc = prerelease.docs[name]}
+                      <div>
+                        {#if !doc}
+                          <span class="text-xs text-muted-foreground">—</span>
+                        {:else if doc.url}
+                          <a href={doc.url} target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold border {DOCS[doc.state].class}" title={`${DOCS[doc.state].title}\n${doc.url}`}>
+                            <BookOpen size={11} />
+                            {doc.state === 'namespace' ? doc.slug : DOCS[doc.state].label}
+                          </a>
+                        {:else if doc.prs?.length}
+                          {#each doc.prs as pr (pr.number)}
+                            <a href={pr.url} target="_blank" rel="noopener noreferrer" class="mr-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold border {DOCS.pr.class}" title={`${DOCS.pr.title}\n#${pr.number}: ${pr.title}`}>
+                              <BookOpen size={11} /> #{pr.number}
+                            </a>
+                          {/each}
+                        {:else}
+                          <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold border {DOCS.missing.class}" title={DOCS.missing.title}>{DOCS.missing.label}</span>
+                        {/if}
+                      </div>
+                    {/each}
+                  </td>
+                  <td class="px-3 py-2 font-mono text-xs whitespace-nowrap">
+                    {#each item.connectors as name (name)}
+                      <div class={devVersions[name] ? '' : 'text-muted-foreground'}>{devVersions[name] || '—'}</div>
+                    {/each}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+    </div>
+    {:else}
     <p class="text-sm text-muted-foreground">
       {filtered.length} connector{filtered.length !== 1 ? 's' : ''}
       {#if !data.isAdmin}
@@ -572,7 +801,7 @@
     {#if filtered.length === 0}
       <div class="text-center py-12 border rounded-lg bg-muted/50">
         <p class="text-muted-foreground">
-          {view === 'release' ? 'Nothing to release — the release branch is up to date' : 'No connectors match the current filters'}
+          {view === 'release' && !releaseType && !searchQuery ? 'Nothing to release — the release branch is up to date' : 'No connectors match the current filters'}
         </p>
       </div>
     {:else}
@@ -904,6 +1133,7 @@
           </tbody>
         </table>
       </div>
+    {/if}
     {/if}
 
     <!-- Selection bar -->

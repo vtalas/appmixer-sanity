@@ -8,10 +8,10 @@ export async function load({ locals }) {
   const admin = isAdmin(userId);
 
   try {
-    // `readiness` and `docs` stay promises — SvelteKit streams them to the page
+    // `readiness`, `docs` and `prerelease` stay promises — SvelteKit streams them to the page
     // once they are in, the comparison renders right away
     return {
-      ...(await compareReleases(userId, { readiness: true, docs: true })),
+      ...(await compareReleases(userId, { readiness: true, docs: true, prerelease: true })),
       isAdmin: admin,
       error: null
     };
@@ -24,6 +24,7 @@ export async function load({ locals }) {
       namespaces: [],
       readiness: null,
       docs: null,
+      prerelease: null,
       isAdmin: admin,
       error: /** @type {any} */ (e)?.message || 'Release comparison failed'
     };
