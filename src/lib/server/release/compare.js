@@ -602,7 +602,11 @@ async function releasePrerelease(token) {
     return { ...result, docs: docs.connectors, docsError: docs.error || docs.prError };
   } catch (e) {
     console.error('Pre-release lookup failed:', e);
-    return { items: [], unnamed: 0, error: /** @type {any} */ (e)?.message || 'Pre-release lookup failed' };
+    return {
+      items: [],
+      unnamed: 0,
+      error: /** @type {any} */ (e)?.message || 'Pre-release lookup failed'
+    };
   }
 }
 
