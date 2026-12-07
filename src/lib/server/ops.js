@@ -1229,11 +1229,19 @@ async function cardRuns(baseUrl, token, flowId, itemNodeId, from, to) {
     let move = null;
     let stageResult = null;
     for (const h of hits) {
-      const type = String(h.componentType || '').split('.').pop();
+      const type = String(h.componentType || '')
+        .split('.')
+        .pop();
       const label = components[h.componentId]?.label || type || 'flow';
       const msg = parseMsg(h.msg);
       if (h.severity === 'error') {
-        steps.push({ label, port: 'error', text: firstLine(h.err) || String(h.msg || ''), error: true, at: h.gridTimestamp });
+        steps.push({
+          label,
+          port: 'error',
+          text: firstLine(h.err) || String(h.msg || ''),
+          error: true,
+          at: h.gridTimestamp
+        });
         continue;
       }
       if (h.portType !== 'out') continue;
@@ -1317,7 +1325,12 @@ export async function pipelineRunTrace(userId, dir) {
       status: call.status < 300 ? 'ok' : 'error'
     });
   }
-  events.push({ at: run.at, source: 'host', title: `${run.name} run ${run.dir} started`, status: 'ok' });
+  events.push({
+    at: run.at,
+    source: 'host',
+    title: `${run.name} run ${run.dir} started`,
+    status: 'ok'
+  });
   if (run.agent?.startedAt) {
     events.push({
       at: run.agent.startedAt,
@@ -1367,8 +1380,13 @@ export async function pipelineRunTrace(userId, dir) {
         detail: [
           ...r.steps
             .filter((/** @type {any} */ s) => /^(POST|PATCH) .*\/comments/.test(s.text))
-            .map((/** @type {any} */ s) => `comment ${s.text.split(' ')[0]} → ${s.text.split(' → ').pop()}`),
-          ...r.steps.filter((/** @type {any} */ s) => /\/hooks\//.test(s.text)).map((/** @type {any} */ s) => s.text),
+            .map(
+              (/** @type {any} */ s) =>
+                `comment ${s.text.split(' ')[0]} → ${s.text.split(' → ').pop()}`
+            ),
+          ...r.steps
+            .filter((/** @type {any} */ s) => /\/hooks\//.test(s.text))
+            .map((/** @type {any} */ s) => s.text),
           card ? `card ${card.text}` : 'card stays',
           ...r.steps
             .filter((/** @type {any} */ s) => s.error && !s.text.startsWith('set to '))
@@ -1406,7 +1424,9 @@ export async function pipelineRunTrace(userId, dir) {
         }
         // The log entries go with the part that was under way when they were written
         for (const hit of r.hits) {
-          const part = out.findLast((p, i) => i === 0 || Date.parse(p.at) <= Date.parse(hit.gridTimestamp));
+          const part = out.findLast(
+            (p, i) => i === 0 || Date.parse(p.at) <= Date.parse(hit.gridTimestamp)
+          );
           (part || out[0]).hits.push(hit);
         }
         return out
@@ -1444,7 +1464,10 @@ export async function pipelineRunTrace(userId, dir) {
           title: PIPELINE_DISPATCHER,
           // What it did: the comment it wrote and the hook it called
           detail: r.steps
-            .filter((/** @type {any} */ s) => /^(POST|PATCH) .*\/comments|\/hooks\//.test(s.text) || s.error)
+            .filter(
+              (/** @type {any} */ s) =>
+                /^(POST|PATCH) .*\/comments|\/hooks\//.test(s.text) || s.error
+            )
             .map((/** @type {any} */ s) => s.text.replace(/^(\w+) https?:\/\/[^/]+/, '$1 '))
             .join(' · '),
           status: r.failed ? 'error' : 'ok',
@@ -1657,6 +1680,194 @@ export async function collectConnectorResearch(userId, dry = false) {
   };
 }
 
+/** Title marker of the issues the Connector completeness flow files (appmixer-components #3044) */
+const COMPLETENESS_MARK = '(completeness)';
+
+/**
+ * Where the Connector completeness flow stands: which connectors it has checked, which still wait
+ * and in what order, and which it never compares. Reads the same Data Store as the research
+ * (`cc:queue` = the order of the deployed flow, `cc:checked:<connector>` = one record per check,
+ * `cc:done:<date>` = a finished run) and the flow's issues, found by their title marker.
+ * @param {string} userId - caller's email
+ */
+export async function collectConnectorCompleteness(userId) {
+  const { baseUrl, token } = await getAppmixerSession(userId);
+  /** @type {any[]} */
+  let records;
+  try {
+    records = await appmixerGet(baseUrl, token, '/store', {
+      storeId: RESEARCH_STORE_ID,
+      pattern: '^cc:(queue|checked:|done:)',
+      limit: '1000',
+      offset: '0'
+    });
+  } catch (err) {
+    const status = /HTTP (\d+)/.exec(message(err))?.[1];
+    throw new Error(
+      status === '401' || status === '403' || status === '404'
+        ? `The Data Store "Connector research" (${RESEARCH_STORE_ID}) is not readable with the configured Appmixer account on ${baseUrl} (HTTP ${status}). It belongs to the owner of the Connector completeness flow.`
+        : message(err)
+    );
+  }
+  /** @type {any} */
+  let queue = null;
+  /** @type {Record<string, any>} */
+  const checks = {};
+  let lastRun = '';
+  for (const record of Array.isArray(records) ? records : []) {
+    const key = String(record?.key || '');
+    let value = record.value;
+    if (typeof value === 'string' && /^[[{]/.test(value)) {
+      try {
+        value = JSON.parse(value);
+      } catch {
+        continue;
+      }
+    }
+    if (key === 'cc:queue' && value && Array.isArray(value.rows)) queue = value;
+    else if (key.startsWith('cc:checked:') && value?.at) checks[key.slice(11)] = value;
+    else if (key.startsWith('cc:done:') && String(value) > lastRun) lastRun = String(value);
+  }
+  if (!queue) {
+    throw new Error(
+      'The Connector completeness flow has not published its queue yet (no cc:queue record): it writes it on every run (Mon, Wed, Fri 3:30).'
+    );
+  }
+
+  const issues = await collectCompletenessIssues(userId);
+  /** @type {Record<string, any>} */
+  const issueOf = {};
+  /** @type {Set<string>} */
+  const openFor = new Set();
+  for (const issue of issues) {
+    const connector = issue.title.split(':')[0].trim().toLowerCase();
+    if (issue.state === 'OPEN') openFor.add(connector);
+    // The newest issue of the connector: a later check files a new one
+    if (!issueOf[connector] || issue.number > issueOf[connector].number) issueOf[connector] = issue;
+  }
+
+  const day = 24 * 3600e3;
+  const now = Date.now();
+  const recheckDays = Number(queue.recheckDays) || 120;
+  const retryDays = Number(queue.retryDays) || 14;
+  const cap = Number(queue.cap) || 5;
+  /** @type {Map<string, number>} */
+  const position = new Map(
+    queue.rows.map((/** @type {any} */ r, /** @type {number} */ i) => [
+      String(r.connector).toLowerCase(),
+      i + 1
+    ])
+  );
+  /** @type {Map<string, any>} */
+  const rowOf = new Map(
+    queue.rows.map((/** @type {any} */ r) => [String(r.connector).toLowerCase(), r])
+  );
+  // The same rule as pickConnector in the flow: a check counts for recheckDays, a failed one for retryDays
+  const dueAt = (/** @type {any} */ check) =>
+    Date.parse(check.at) + (check.ok === false ? retryDays : recheckDays) * day;
+
+  const checked = Object.entries(checks)
+    .map(([connector, check]) => {
+      const row = rowOf.get(connector);
+      const issue = issueOf[connector] || null;
+      return {
+        connector: row?.connector || connector,
+        position: position.get(connector) ?? null,
+        at: check.at,
+        ok: check.ok !== false,
+        complete: !!check.complete,
+        reason: String(check.reason || ''),
+        items: Number(check.items) || 0,
+        cost: Number(check.cost) || 0,
+        dueAt: new Date(dueAt(check)).toISOString(),
+        ours: row?.ours ?? null,
+        theirs: row?.theirs ?? null,
+        issue
+      };
+    })
+    .sort((a, b) => (a.at < b.at ? 1 : -1));
+
+  const waiting = queue.rows
+    .filter((/** @type {any} */ r) => {
+      const c = String(r.connector).toLowerCase();
+      if (openFor.has(c)) return false;
+      const check = checks[c];
+      return !check || dueAt(check) <= now;
+    })
+    .map((/** @type {any} */ r) => ({
+      connector: r.connector,
+      position: position.get(String(r.connector).toLowerCase()),
+      ours: r.ours ?? null,
+      theirs: r.theirs ?? null,
+      gap: r.gap ?? null,
+      competitors: [
+        r.pd && 'Pipedream',
+        r.ap && 'Activepieces',
+        r.n8n && 'n8n',
+        r.prismatic && 'Prismatic'
+      ].filter(Boolean),
+      again: !!checks[String(r.connector).toLowerCase()]
+    }));
+
+  return {
+    instanceUrl: baseUrl,
+    scoreboardAt: queue.scoreboardAt || null,
+    recheckDays,
+    retryDays,
+    cap,
+    lastRun: lastRun || null,
+    total: queue.rows.length,
+    open: openFor.size,
+    cost: Math.round(checked.reduce((sum, c) => sum + c.cost, 0) * 100) / 100,
+    checked,
+    waiting,
+    unmatched: Array.isArray(queue.unmatched) ? queue.unmatched.map(String) : []
+  };
+}
+
+/**
+ * The issues of the Connector completeness flow in appmixer-components, open and closed, with the
+ * Status of their card on the project board. One GraphQL search.
+ * @param {string} userId - caller's email
+ * @returns {Promise<{ number: number, title: string, url: string, state: string, stateReason: string | null, status: string | null }[]>}
+ */
+async function collectCompletenessIssues(userId) {
+  const { token } = await getGitHubConfig(userId);
+  if (!token) throw new Error('No GitHub token to read the completeness issues');
+  const search = `repo:Appmixer-ai/appmixer-components "${COMPLETENESS_MARK}" in:title is:issue`;
+  const query = `query { search(query: ${JSON.stringify(search)}, type: ISSUE, first: 100) { nodes {
+    ... on Issue { number title url state stateReason
+      projectItems(first: 5) { nodes { status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } } } } }`;
+  const response = await fetch('https://api.github.com/graphql', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      'User-Agent': 'appmixer-sanity-check'
+    },
+    body: JSON.stringify({ query }),
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!response.ok) throw new Error(`GitHub completeness issues: HTTP ${response.status}`);
+  const body = await response.json();
+  if (body?.errors?.length && !body?.data?.search) {
+    throw new Error(`GitHub completeness issues: ${body.errors[0]?.message || 'query failed'}`);
+  }
+  return (body?.data?.search?.nodes || [])
+    .filter((/** @type {any} */ n) => n?.number && String(n.title).endsWith(COMPLETENESS_MARK))
+    .map((/** @type {any} */ n) => ({
+      number: n.number,
+      title: n.title,
+      url: n.url,
+      state: n.state,
+      stateReason: n.stateReason || null,
+      status:
+        (n.projectItems?.nodes || [])
+          .map((/** @type {any} */ p) => p?.status?.name)
+          .find(Boolean) || null
+    }));
+}
+
 /**
  * @template T
  * @param {() => Promise<T>} fn
@@ -1675,10 +1886,11 @@ async function settle(fn) {
  * @param {{ researchDry?: boolean }} [options] - researchDry: show the dry copy of the research batch
  */
 export async function buildOpsOverview(userId, { researchDry = false } = {}) {
-  const [appmixer, watched, research, workflows, openclaw] = await Promise.all([
+  const [appmixer, watched, research, completeness, workflows, openclaw] = await Promise.all([
     settle(() => collectAppmixer(userId)),
     settle(() => collectWatchedFlows(userId)),
     settle(() => collectConnectorResearch(userId, researchDry)),
+    settle(() => collectConnectorCompleteness(userId)),
     settle(() => collectWorkflows(userId)),
     settle(() => collectOpenClaw())
   ]);
@@ -1690,6 +1902,7 @@ export async function buildOpsOverview(userId, { researchDry = false } = {}) {
     appmixer,
     watched,
     research,
+    completeness,
     workflows,
     openclaw,
     cards
@@ -1762,9 +1975,14 @@ function linkHooksToCallers(openclaw, appmixer) {
     const hookPath = new URL(hook.url, 'https://x').pathname;
     /** The path of a webhook URL, as a pattern when a variable ({{{…}}}) fills part of it */
     const pathMatches = (/** @type {string} */ url) => {
-      const path = String(url).replace(/^https?:\/\/[^/]+/, '').split('?')[0];
+      const path = String(url)
+        .replace(/^https?:\/\/[^/]+/, '')
+        .split('?')[0];
       if (!path.includes('{{{')) return { match: path === hookPath, dynamic: false };
-      const pattern = path.split(/\{\{\{[^}]*\}\}\}/).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[^/]+');
+      const pattern = path
+        .split(/\{\{\{[^}]*\}\}\}/)
+        .map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+        .join('[^/]+');
       return { match: new RegExp('^' + pattern + '$').test(hookPath), dynamic: true };
     };
     // A URL with a variable in its path could reach any hook; it counts only for hooks that no
