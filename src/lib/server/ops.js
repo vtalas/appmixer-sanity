@@ -1556,10 +1556,10 @@ const RESEARCH_STORE_ID = '6af2e01aebd4d452e1825df9';
 const RESEARCH_BATCH_SIZE = 5;
 
 /**
- * The weekend batch of the Connector research flow, read from its Data Store with one listing:
- * the newest ranking (`queue:<batch>:<rank>` records) with each candidate's state, what the
- * research of that batch cost (`run:` records) and how the daily signal collection stands
- * (`sig:<date>` records). `dry` reads the copies a dry test flow keeps behind the key prefix
+ * The weekend batches of the Connector research flow, read from its Data Store with one listing:
+ * every ranking still kept (`queue:<batch>:<rank>` records, newest = `batch`, older = `history`)
+ * with each candidate's state, what the research of each batch cost (`run:` records) and how
+ * the daily signal collection stands (`sig:<date>` records). `dry` reads the copies a dry test flow keeps behind the key prefix
  * `dry:` instead.
  * @param {string} userId - caller's email
  * @param {boolean} [dry]
@@ -1612,60 +1612,75 @@ export async function collectConnectorResearch(userId, dry = false) {
     if (kind === 'run' && value.at) runs.push(value);
     if (kind === 'sig' && value.at) days.push({ ...value, day: key.slice(prefix.length + 4) });
   }
-  const batchId =
-    queue
-      .map((q) => String(q.batch))
-      .sort()
-      .pop() || null;
-  const items = queue
-    .filter((q) => q.batch === batchId)
-    .sort((a, b) => (a.rank || 0) - (b.rank || 0));
-  const rankedAt =
+  const link = (/** @type {unknown} */ url) =>
+    /^https?:\/\//.test(String(url || '')) ? String(url) : '';
+  /** @type {Map<string, any[]>} */
+  const byBatch = new Map();
+  for (const q of queue) {
+    const id = String(q.batch);
+    if (!byBatch.has(id)) byBatch.set(id, []);
+    byBatch.get(id)?.push(q);
+  }
+  // Newest first; a run record without its batch belongs to the ranking it followed
+  const batchIds = [...byBatch.keys()].sort().reverse();
+  const rankedAtOf = (/** @type {any[]} */ items) =>
     items
       .map((q) => q.rankedAt)
       .filter(Boolean)
       .sort()[0] || '';
-  const link = (/** @type {unknown} */ url) =>
-    /^https?:\/\//.test(String(url || '')) ? String(url) : '';
-  const cost = runs
-    .filter((r) => (r.batch ? r.batch === batchId : rankedAt && r.at >= rankedAt))
-    .reduce((sum, r) => sum + (Number(r.cost) || 0), 0);
+  const starts = batchIds.map((id) => rankedAtOf(byBatch.get(id) || []));
+  const batches = batchIds.map((id, i) => {
+    const items = (byBatch.get(id) || []).sort((a, b) => (a.rank || 0) - (b.rank || 0));
+    const rankedAt = starts[i];
+    const until = i > 0 ? starts[i - 1] : '';
+    const cost = runs
+      .filter((r) =>
+        r.batch ? r.batch === id : rankedAt && r.at >= rankedAt && (!until || r.at < until)
+      )
+      .reduce((sum, r) => sum + (Number(r.cost) || 0), 0);
+    const filed = items.filter((q) => q.status === 'filed').length;
+    return {
+      id,
+      rankedAt,
+      filed,
+      rejected: items.filter((q) => q.status === 'rejected').length,
+      // Once the batch has its issues, the candidates left are unused substitutes, not waiting
+      pending:
+        filed >= RESEARCH_BATCH_SIZE
+          ? 0
+          : items.filter((q) => (q.status || 'pending') === 'pending').length,
+      cost: Math.round(cost * 100) / 100,
+      candidates: items.map((q) => ({
+        rank: q.rank,
+        reserve: !!q.reserve,
+        status: q.status || 'pending',
+        name: String(q.name || ''),
+        category: String(q.category || ''),
+        auth: String(q.auth || ''),
+        website: link(q.website),
+        apiDocsUrl: link(q.apiDocsUrl),
+        whatItDoes: String(q.whatItDoes || ''),
+        whyNow: String(q.whyNow || ''),
+        account: String(q.account || ''),
+        score: q.finalScore ?? q.score ?? null,
+        rankScore: q.score ?? null,
+        confidence: q.finalConfidence ?? q.confidence ?? null,
+        reason: String(q.reason || ''),
+        researchedAt: q.researchedAt || null,
+        issue: q.issue || null,
+        issueUrl: link(q.issueUrl)
+      }))
+    };
+  });
   days.sort((a, b) => (a.day < b.day ? 1 : -1));
   const latest = days[0];
   return {
     instanceUrl: baseUrl,
     dry,
     size: RESEARCH_BATCH_SIZE,
-    batch: batchId
-      ? {
-          id: batchId,
-          rankedAt,
-          filed: items.filter((q) => q.status === 'filed').length,
-          rejected: items.filter((q) => q.status === 'rejected').length,
-          pending: items.filter((q) => q.status === 'pending').length,
-          cost: Math.round(cost * 100) / 100,
-          candidates: items.map((q) => ({
-            rank: q.rank,
-            reserve: !!q.reserve,
-            status: q.status || 'pending',
-            name: String(q.name || ''),
-            category: String(q.category || ''),
-            auth: String(q.auth || ''),
-            website: link(q.website),
-            apiDocsUrl: link(q.apiDocsUrl),
-            whatItDoes: String(q.whatItDoes || ''),
-            whyNow: String(q.whyNow || ''),
-            account: String(q.account || ''),
-            score: q.finalScore ?? q.score ?? null,
-            rankScore: q.score ?? null,
-            confidence: q.finalConfidence ?? q.confidence ?? null,
-            reason: String(q.reason || ''),
-            researchedAt: q.researchedAt || null,
-            issue: q.issue || null,
-            issueUrl: link(q.issueUrl)
-          }))
-        }
-      : null,
+    batch: batches[0] || null,
+    // Earlier weeks, newest first; the flow keeps queue records for 90 days
+    history: batches.slice(1),
     signals: {
       days: days.length,
       latest: latest
