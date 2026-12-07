@@ -28,6 +28,11 @@
   // Candidates of the research batch whose details (why now, test account) are open
   /** @type {Record<number, boolean>} */
   let researchOpen = $state({});
+  const completeness = $derived(data.completeness?.data);
+  // The whole waiting list and the connectors without a counterpart are folded by default
+  let completenessAllWaiting = $state(false);
+  let completenessUnmatched = $state(false);
+  const COMPLETENESS_WAITING_SHOWN = 10;
 
   const instances = $derived((appmixer?.templates || []).flatMap((t) => t.instances));
 
@@ -46,7 +51,8 @@
   onMount(() => {
     try {
       const saved = localStorage.getItem(ERROR_WINDOW_KEY);
-      if (ERROR_WINDOWS.some((w) => w.key === saved)) errorWindowKey = /** @type {string} */ (saved);
+      if (ERROR_WINDOWS.some((w) => w.key === saved))
+        errorWindowKey = /** @type {string} */ (saved);
     } catch {
       // Storage blocked: the default window
     }
@@ -140,11 +146,19 @@
       byKey.get(key).runs.push(run);
     }
     /** @param {any} run */
-    const prOf = (run) => run.pr || Number(String(run.prUrl || '').split('/').pop()) || null;
+    const prOf = (run) =>
+      run.pr ||
+      Number(
+        String(run.prUrl || '')
+          .split('/')
+          .pop()
+      ) ||
+      null;
     const list = [...byKey.values()].map((card) => {
       const board = card.itemNodeId ? boardCards[card.itemNodeId] || null : null;
       const prs = [...new Set(card.runs.map(prOf).filter(Boolean))];
-      const target = card.runs.find((/** @type {any} */ r) => r.target)?.target || card.runs[0].issue;
+      const target =
+        card.runs.find((/** @type {any} */ r) => r.target)?.target || card.runs[0].issue;
       return {
         ...card,
         board,
@@ -168,9 +182,14 @@
       // One timeline: stage runs and mentions by time, newest first
       card.items = [
         ...card.runs.map((/** @type {any} */ run) => ({ kind: 'run', at: run.at, run })),
-        ...card.mentions.map((/** @type {any} */ mention) => ({ kind: 'mention', at: mention.at, mention }))
+        ...card.mentions.map((/** @type {any} */ mention) => ({
+          kind: 'mention',
+          at: mention.at,
+          mention
+        }))
       ].sort((a, b) => b.at.localeCompare(a.at));
-      if (card.mentions.length && card.mentions[0].at > card.lastAt) card.lastAt = card.mentions[0].at;
+      if (card.mentions.length && card.mentions[0].at > card.lastAt)
+        card.lastAt = card.mentions[0].at;
     }
     // Work under way first, then cards waiting on a person, then the rest; newest first in each
     /** @param {any} c */
@@ -205,9 +224,7 @@
     openPipelineRuns[dir] = true;
     // Untracked: loadTrace reads the load state, and its changes must not run this effect again
     untrack(() => loadTrace(dir));
-    tick().then(() =>
-      document.getElementById(`run-${dir}`)?.scrollIntoView({ block: 'center' })
-    );
+    tick().then(() => document.getElementById(`run-${dir}`)?.scrollIntoView({ block: 'center' }));
   });
   // A run directory is named <issue or PR>-<yyyymmdd>-<hhmmss> (UTC), so a linked run that is not in
   // the host status yet can be told apart from one that is too old for it.
@@ -565,6 +582,14 @@
     return `${Math.round(hours / 24)}d ago`;
   }
 
+  /** @param {string | null | undefined} value - a future time, as "in 5d" */
+  function inDays(value) {
+    if (!value) return '—';
+    const days = Math.ceil((new Date(value).getTime() - Date.now()) / (24 * 3600e3));
+    if (isNaN(days)) return '—';
+    return days <= 0 ? 'now' : `in ${days}d`;
+  }
+
   /** @param {string | null | undefined} flowId */
 
   const designer = (flowId) =>
@@ -593,213 +618,209 @@
 <!-- One flow on /ops — an integration instance or a watched flow: its state, errors, last
      activity, and the run tree loaded on demand. -->
 {#snippet flowRow(/** @type {any} */ instance, isWatched = false)}
-<div
-  class="flex flex-wrap items-center gap-3 text-sm pl-3 border-l-2 {instance.stage === 'running' && !instance.unreachable
-    ? 'border-green-400'
-    : 'border-red-400'}"
->
-  {#if isWatched}
-    <span class="font-medium" title={instance.flowId}
-      >{instance.label || instance.name || instance.flowId}</span
-    >
-    {#if instance.label && instance.name && instance.label !== instance.name}
-      <span class="text-xs text-muted-foreground">{instance.name}</span>
-    {/if}
-  {/if}
-  {#if instance.unreachable}
-    <span class="text-xs text-red-700">{instance.unreachable}</span>
-  {:else}
-    <Badge
-      variant="outline"
-      class={instance.stage === 'running' ? 'text-green-700' : 'text-red-700'}
-      >{instance.stage}</Badge
-    >
-  {/if}
-  {#if isWatched}
-    {#if instance.type === 'integration-instance'}
-      <span class="text-xs text-muted-foreground">integration instance</span>
-    {/if}
-  {:else}
-    <span class="text-xs text-muted-foreground">rev {instance.revision ?? '—'}</span>
-  {/if}
-  {#if instance.outdated}
-    <Badge variant="outline" class="text-amber-800 bg-amber-50"
-      >behind template — recreate</Badge
-    >
-  {/if}
-  <span class="text-xs text-muted-foreground"
-    >last activity {ago(instance.lastActivity)}</span
+  <div
+    class="flex flex-wrap items-center gap-3 text-sm pl-3 border-l-2 {instance.stage ===
+      'running' && !instance.unreachable
+      ? 'border-green-400'
+      : 'border-red-400'}"
   >
-  {#each instance.hooks || [] as hookId}
-    <a class="text-xs hover:underline" href="#openclaw">→ OpenClaw hook {hookId}</a>
-  {/each}
-  {#if instance.unreachable}
-    <!-- the reason is shown next to the name -->
-  {:else if instance.errors?.error}
-    <span class="text-xs text-red-700">errors: {instance.errors.error}</span>
-  {:else if instance.errors?.total}
-    {@const recent = recentErrors(instance)}
-    {@const last = instance.errors.last}
-    <span
-      class="inline-flex items-end gap-0.5 h-4"
-      title="errors per day, last 7 days; grey: before the last {errorWindow.label}"
-    >
-      {#each instance.errors.buckets as bucket}
-        <span
-          class="w-1.5 rounded-sm {dayInWindow(bucket.day)
-            ? 'bg-red-400'
-            : 'bg-muted-foreground/25'}"
-          style="height: {Math.max(
-            2,
-            Math.round((bucket.count / maxBucket(instance.errors.buckets)) * 16)
-          )}px"
-          title="{bucket.day}: {bucket.count}"
-        ></span>
-      {/each}
-    </span>
-    {#if recent}
-      {#if isNew(last?.at)}
-        <span
-          class="px-1.5 rounded bg-red-600 text-white text-[10px] font-semibold uppercase"
-          title="an error in the last hour">new</span
-        >
-      {/if}
-      <button
-        type="button"
-        class="text-xs text-red-700 underline decoration-dotted hover:decoration-solid"
-        onclick={() => toggleLogs(instance.flowId, true)}
-        >{recent} error{recent === 1 ? '' : 's'} / {errorWindow.label}</button
+    {#if isWatched}
+      <span class="font-medium" title={instance.flowId}
+        >{instance.label || instance.name || instance.flowId}</span
       >
-      {#if last}
-        <span
-          class="text-xs text-muted-foreground truncate {isWatched ? 'basis-0 grow min-w-0' : 'max-w-xl'}"
-          title={last.message}
+      {#if instance.label && instance.name && instance.label !== instance.name}
+        <span class="text-xs text-muted-foreground">{instance.name}</span>
+      {/if}
+    {/if}
+    {#if instance.unreachable}
+      <span class="text-xs text-red-700">{instance.unreachable}</span>
+    {:else}
+      <Badge
+        variant="outline"
+        class={instance.stage === 'running' ? 'text-green-700' : 'text-red-700'}
+        >{instance.stage}</Badge
+      >
+    {/if}
+    {#if isWatched}
+      {#if instance.type === 'integration-instance'}
+        <span class="text-xs text-muted-foreground">integration instance</span>
+      {/if}
+    {:else}
+      <span class="text-xs text-muted-foreground">rev {instance.revision ?? '—'}</span>
+    {/if}
+    {#if instance.outdated}
+      <Badge variant="outline" class="text-amber-800 bg-amber-50">behind template — recreate</Badge>
+    {/if}
+    <span class="text-xs text-muted-foreground">last activity {ago(instance.lastActivity)}</span>
+    {#each instance.hooks || [] as hookId}
+      <a class="text-xs hover:underline" href="#openclaw">→ OpenClaw hook {hookId}</a>
+    {/each}
+    {#if instance.unreachable}
+      <!-- the reason is shown next to the name -->
+    {:else if instance.errors?.error}
+      <span class="text-xs text-red-700">errors: {instance.errors.error}</span>
+    {:else if instance.errors?.total}
+      {@const recent = recentErrors(instance)}
+      {@const last = instance.errors.last}
+      <span
+        class="inline-flex items-end gap-0.5 h-4"
+        title="errors per day, last 7 days; grey: before the last {errorWindow.label}"
+      >
+        {#each instance.errors.buckets as bucket}
+          <span
+            class="w-1.5 rounded-sm {dayInWindow(bucket.day)
+              ? 'bg-red-400'
+              : 'bg-muted-foreground/25'}"
+            style="height: {Math.max(
+              2,
+              Math.round((bucket.count / maxBucket(instance.errors.buckets)) * 16)
+            )}px"
+            title="{bucket.day}: {bucket.count}"
+          ></span>
+        {/each}
+      </span>
+      {#if recent}
+        {#if isNew(last?.at)}
+          <span
+            class="px-1.5 rounded bg-red-600 text-white text-[10px] font-semibold uppercase"
+            title="an error in the last hour">new</span
+          >
+        {/if}
+        <button
+          type="button"
+          class="text-xs text-red-700 underline decoration-dotted hover:decoration-solid"
+          onclick={() => toggleLogs(instance.flowId, true)}
+          >{recent} error{recent === 1 ? '' : 's'} / {errorWindow.label}</button
         >
-          last {ago(last.at)} in {last.component}: {last.message}
-        </span>
+        {#if last}
+          <span
+            class="text-xs text-muted-foreground truncate {isWatched
+              ? 'basis-0 grow min-w-0'
+              : 'max-w-xl'}"
+            title={last.message}
+          >
+            last {ago(last.at)} in {last.component}: {last.message}
+          </span>
+        {/if}
+      {:else}
+        <span class="text-xs text-green-700">no errors / {errorWindow.label}</span>
+        <!-- Older ones stay reachable, without drawing the eye -->
+        <button
+          type="button"
+          class="text-xs text-muted-foreground/70 underline decoration-dotted hover:text-foreground"
+          title={last ? `last ${ago(last.at)} in ${last.component}: ${last.message}` : ''}
+          onclick={() => toggleLogs(instance.flowId, true)}
+          >{instance.errors.total} older, last {ago(last?.at)}</button
+        >
       {/if}
     {:else}
       <span class="text-xs text-green-700">no errors / {errorWindow.label}</span>
-      <!-- Older ones stay reachable, without drawing the eye -->
-      <button
-        type="button"
-        class="text-xs text-muted-foreground/70 underline decoration-dotted hover:text-foreground"
-        title={last
-          ? `last ${ago(last.at)} in ${last.component}: ${last.message}`
-          : ''}
-        onclick={() => toggleLogs(instance.flowId, true)}
-        >{instance.errors.total} older, last {ago(last?.at)}</button
-      >
     {/if}
-  {:else}
-    <span class="text-xs text-green-700">no errors / {errorWindow.label}</span>
-  {/if}
-  <button
-    type="button"
-    class="ml-auto inline-flex items-center gap-1 text-xs hover:text-foreground {logPanels[
-      instance.flowId
-    ]
-      ? 'text-foreground font-medium'
-      : 'text-muted-foreground'}"
-    onclick={() => toggleLogs(instance.flowId)}
-  >
-    <ScrollText size={12} /> runs
-  </button>
-  {#if designer(instance.flowId)}
-    <a
-      class="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-      href={designer(instance.flowId)}
-      target="_blank"
-      rel="noreferrer"
-    >
-      designer <ExternalLink size={12} />
-    </a>
-  {/if}
-  {#if isWatched}
     <button
       type="button"
-      class="text-xs text-muted-foreground hover:text-red-700"
-      title="Stop watching this flow"
-      disabled={unwatching[instance.flowId]}
-      onclick={() => unwatch(instance.flowId)}><X size={12} /></button
+      class="ml-auto inline-flex items-center gap-1 text-xs hover:text-foreground {logPanels[
+        instance.flowId
+      ]
+        ? 'text-foreground font-medium'
+        : 'text-muted-foreground'}"
+      onclick={() => toggleLogs(instance.flowId)}
     >
-  {/if}
-</div>
-{#if logPanels[instance.flowId]}
-  {@const panel = logPanels[instance.flowId]}
-  <div class="ml-3 border rounded-md bg-muted/30">
-    <div class="flex items-center gap-2 px-3 py-2 border-b text-xs">
-      <span class="font-medium"
-        >{panel.loading && !panel.more
-          ? 'Loading…'
-          : `Last ${panel.runs.length} runs${panel.errorsOnly ? ' with errors' : ''}`}</span
+      <ScrollText size={12} /> runs
+    </button>
+    {#if designer(instance.flowId)}
+      <a
+        class="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+        href={designer(instance.flowId)}
+        target="_blank"
+        rel="noreferrer"
       >
+        designer <ExternalLink size={12} />
+      </a>
+    {/if}
+    {#if isWatched}
       <button
         type="button"
-        class="px-2 py-0.5 rounded border {!panel.errorsOnly
-          ? 'bg-background font-medium'
-          : 'text-muted-foreground'}"
-        onclick={() => loadLogs(instance.flowId, false)}>All</button
+        class="text-xs text-muted-foreground hover:text-red-700"
+        title="Stop watching this flow"
+        disabled={unwatching[instance.flowId]}
+        onclick={() => unwatch(instance.flowId)}><X size={12} /></button
       >
-      <button
-        type="button"
-        class="px-2 py-0.5 rounded border {panel.errorsOnly
-          ? 'bg-background font-medium'
-          : 'text-muted-foreground'}"
-        onclick={() => loadLogs(instance.flowId, true)}>Errors only</button
-      >
-      <button
-        type="button"
-        class="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"
-        onclick={() => loadLogs(instance.flowId, panel.errorsOnly)}
-        disabled={panel.loading}
-      >
-        <RefreshCw size={12} class={panel.loading ? 'animate-spin' : ''} /> reload
-      </button>
-      <button
-        type="button"
-        class="ml-auto text-muted-foreground hover:text-foreground"
-        onclick={() => delete logPanels[instance.flowId]}>✕</button
-      >
-    </div>
-    {#if panel.error}
-      <div class="px-3 py-2 text-xs text-red-700">{panel.error}</div>
-    {:else if panel.loading && !panel.runs.length}
-      <div class="px-3 py-2 text-xs text-muted-foreground">Loading…</div>
-    {:else if !panel.runs.length}
-      <div class="px-3 py-2 text-xs text-muted-foreground">
-        {panel.errorsOnly ? 'No runs with errors.' : 'No runs.'}
-      </div>
-    {:else}
-      <div
-        class="max-h-[70vh] overflow-auto divide-y text-xs {panel.loading &&
-        !panel.more
-          ? 'opacity-50'
-          : ''}"
-      >
-        {#each panel.runs as run (run.id)}
-          <!-- Runs before the error window are there for reference only -->
-          <div
-            class="px-3 py-0.5 {withinWindow(run.at) ? '' : 'opacity-50'}"
-            title={withinWindow(run.at) ? '' : `before the last ${errorWindow.label}`}
-          >
-            {@render step(panel, run.id, run.root, run, true)}
-          </div>
-        {/each}
-        {#if panel.next}
-          <button
-            type="button"
-            class="w-full px-3 py-2 text-left text-muted-foreground hover:text-foreground hover:bg-muted/50"
-            disabled={panel.loading}
-            onclick={() => loadLogs(instance.flowId, panel.errorsOnly, true)}
-          >
-            {panel.loading && panel.more ? 'Loading…' : 'Load next…'}
-          </button>
-        {/if}
-      </div>
     {/if}
   </div>
-{/if}
+  {#if logPanels[instance.flowId]}
+    {@const panel = logPanels[instance.flowId]}
+    <div class="ml-3 border rounded-md bg-muted/30">
+      <div class="flex items-center gap-2 px-3 py-2 border-b text-xs">
+        <span class="font-medium"
+          >{panel.loading && !panel.more
+            ? 'Loading…'
+            : `Last ${panel.runs.length} runs${panel.errorsOnly ? ' with errors' : ''}`}</span
+        >
+        <button
+          type="button"
+          class="px-2 py-0.5 rounded border {!panel.errorsOnly
+            ? 'bg-background font-medium'
+            : 'text-muted-foreground'}"
+          onclick={() => loadLogs(instance.flowId, false)}>All</button
+        >
+        <button
+          type="button"
+          class="px-2 py-0.5 rounded border {panel.errorsOnly
+            ? 'bg-background font-medium'
+            : 'text-muted-foreground'}"
+          onclick={() => loadLogs(instance.flowId, true)}>Errors only</button
+        >
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"
+          onclick={() => loadLogs(instance.flowId, panel.errorsOnly)}
+          disabled={panel.loading}
+        >
+          <RefreshCw size={12} class={panel.loading ? 'animate-spin' : ''} /> reload
+        </button>
+        <button
+          type="button"
+          class="ml-auto text-muted-foreground hover:text-foreground"
+          onclick={() => delete logPanels[instance.flowId]}>✕</button
+        >
+      </div>
+      {#if panel.error}
+        <div class="px-3 py-2 text-xs text-red-700">{panel.error}</div>
+      {:else if panel.loading && !panel.runs.length}
+        <div class="px-3 py-2 text-xs text-muted-foreground">Loading…</div>
+      {:else if !panel.runs.length}
+        <div class="px-3 py-2 text-xs text-muted-foreground">
+          {panel.errorsOnly ? 'No runs with errors.' : 'No runs.'}
+        </div>
+      {:else}
+        <div
+          class="max-h-[70vh] overflow-auto divide-y text-xs {panel.loading && !panel.more
+            ? 'opacity-50'
+            : ''}"
+        >
+          {#each panel.runs as run (run.id)}
+            <!-- Runs before the error window are there for reference only -->
+            <div
+              class="px-3 py-0.5 {withinWindow(run.at) ? '' : 'opacity-50'}"
+              title={withinWindow(run.at) ? '' : `before the last ${errorWindow.label}`}
+            >
+              {@render step(panel, run.id, run.root, run, true)}
+            </div>
+          {/each}
+          {#if panel.next}
+            <button
+              type="button"
+              class="w-full px-3 py-2 text-left text-muted-foreground hover:text-foreground hover:bg-muted/50"
+              disabled={panel.loading}
+              onclick={() => loadLogs(instance.flowId, panel.errorsOnly, true)}
+            >
+              {panel.loading && panel.more ? 'Loading…' : 'Load next…'}
+            </button>
+          {/if}
+        </div>
+      {/if}
+    </div>
+  {/if}
 {/snippet}
 
 <!-- The icons in the top right corner of a text block: show it whole (or cut it again), copy it -->
@@ -810,7 +831,9 @@
     <button
       type="button"
       class="p-1 rounded border bg-background text-muted-foreground hover:text-foreground"
-      title={wholeText[key] ? 'Shorten (or double-click the text)' : 'Show all (or double-click the text)'}
+      title={wholeText[key]
+        ? 'Shorten (or double-click the text)'
+        : 'Show all (or double-click the text)'}
       aria-label={wholeText[key] ? 'Shorten' : 'Show all'}
       onclick={() => (wholeText[key] = !wholeText[key])}
     >
@@ -832,7 +855,11 @@
 
 <!-- A block of text cut to a few lines; the icon in its corner or a double click (or double tap)
      shows it whole -->
-{#snippet textBlock(/** @type {string} */ key, /** @type {string} */ text, /** @type {string} */ height)}
+{#snippet textBlock(
+  /** @type {string} */ key,
+  /** @type {string} */ text,
+  /** @type {string} */ height
+)}
   <div class="relative group">
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <pre
@@ -871,14 +898,14 @@
       <code class="text-muted-foreground">{s.tool}</code>
       {#if s.calls?.length}
         <span class="text-muted-foreground whitespace-nowrap"
-          >{s.calls.length} {s.calls.length === 1 ? 'call' : 'calls'}{#if failedCalls}<span
-              class="text-red-700"> · {failedCalls} failed</span
+          >{s.calls.length}
+          {s.calls.length === 1 ? 'call' : 'calls'}{#if failedCalls}<span class="text-red-700">
+              · {failedCalls} failed</span
             >{/if}</span
         >
       {/if}
       {#if s.durationMs != null}
-        <span class="ml-auto text-muted-foreground whitespace-nowrap"
-          >{duration(s.durationMs)}</span
+        <span class="ml-auto text-muted-foreground whitespace-nowrap">{duration(s.durationMs)}</span
         >
       {/if}
     </button>
@@ -973,12 +1000,19 @@
         {:else if status === 'error'}
           <X size={14} strokeWidth={3} class="shrink-0 text-red-600" aria-label="error" />
         {:else if status === 'retried'}
-          <RotateCcw size={13} strokeWidth={2.5} class="shrink-0 text-amber-600" aria-label="retried" />
+          <RotateCcw
+            size={13}
+            strokeWidth={2.5}
+            class="shrink-0 text-amber-600"
+            aria-label="retried"
+          />
         {:else}
-          <span class="px-1.5 rounded border whitespace-nowrap {statusClass[status]}">{status}</span>
+          <span class="px-1.5 rounded border whitespace-nowrap {statusClass[status]}">{status}</span
+          >
         {/if}
-        <span class="font-medium whitespace-nowrap px-1.5 rounded border border-border/70" title={node.type}
-          >{node.label}</span
+        <span
+          class="font-medium whitespace-nowrap px-1.5 rounded border border-border/70"
+          title={node.type}>{node.label}</span
         >
         {#if node.type}
           <code class="text-muted-foreground whitespace-nowrap">{componentType(node.type)}</code>
@@ -1018,7 +1052,8 @@
                together by a bar in the colour of how it ended -->
           {#each node.messages as message (message.id)}
             <div
-              class="relative ml-1 my-0.5 border-l-2 {messageBar[message.status] || messageBar.none}"
+              class="relative ml-1 my-0.5 border-l-2 {messageBar[message.status] ||
+                messageBar.none}"
               title={message.status === 'error'
                 ? `${message.error}${message.retries > 1 ? ` · ${message.retries} failed attempts` : ''}`
                 : message.retries
@@ -1074,9 +1109,8 @@
         >{new Date(entry.at).toLocaleTimeString([], { hourCycle: 'h23' })}</span
       >
       {#if entry.severity !== 'info'}
-        <span
-          class="px-1.5 rounded border {severityClass[entry.severity] ||
-            severityClass.info}">{entry.severity}</span
+        <span class="px-1.5 rounded border {severityClass[entry.severity] || severityClass.info}"
+          >{entry.severity}</span
         >
       {/if}
       <!-- What the entry is: a message the component received (input), one it sent from
@@ -1247,8 +1281,7 @@
     <div class="flex items-baseline gap-4">
       <h2 class="text-xl font-semibold">Pipeline runs</h2>
       <span class="text-xs text-muted-foreground">
-        by board card: every stage run on the OpenClaw host and the mentions on its PR, last 14
-        days{#if openclaw?.generatedAt}
+        by board card: every stage run on the OpenClaw host and the mentions on its PR, last 14 days{#if openclaw?.generatedAt}
           · host status {ago(openclaw.generatedAt)}, rebuilt every minute{/if}
       </span>
     </div>
@@ -1264,9 +1297,10 @@
     {:else}
       {#if linkedRunPending}
         <p class="text-sm text-amber-800">
-          Run {linkedRun} started at {stamp(linkedRunAt)}, after the host status was last built
-          ({stamp(openclaw.generatedAt)}). The host rebuilds it every minute; this page checks
-          every 30 seconds and opens the run as soon as it is there.
+          Run {linkedRun} started at {stamp(linkedRunAt)}, after the host status was last built ({stamp(
+            openclaw.generatedAt
+          )}). The host rebuilds it every minute; this page checks every 30 seconds and opens the
+          run as soon as it is there.
         </p>
       {:else if linkedRunMissing}
         <p class="text-sm text-amber-800">
@@ -1314,8 +1348,9 @@
                   >{repo.replace('Appmixer-ai/appmixer-', '')}#{number}</a
                 >
               {/if}
-              {#if card.board?.title}<span class="font-medium truncate max-w-xl" title={card.board.title}
-                  >{card.board.title}</span
+              {#if card.board?.title}<span
+                  class="font-medium truncate max-w-xl"
+                  title={card.board.title}>{card.board.title}</span
                 >{/if}
               {#each card.prs as pr (pr)}
                 <a
@@ -1338,7 +1373,9 @@
                         : 'text-red-700'}>{card.last.result}</span
                 ></span
               >
-              <span class="ml-auto text-muted-foreground whitespace-nowrap" title={stamp(card.lastAt)}
+              <span
+                class="ml-auto text-muted-foreground whitespace-nowrap"
+                title={stamp(card.lastAt)}
                 >{ago(card.lastAt)} · {card.runs.length}
                 {card.runs.length === 1 ? 'run' : 'runs'}{#if card.mentions.length}
                   · {card.mentions.length}
@@ -1366,245 +1403,263 @@
                       <span title={stamp(m.at)}>{ago(m.at)}</span>
                       <span class="text-muted-foreground"
                         >{m.mentions?.length || 0} asked · {m.replies?.length || 0} answered{#if m.code_changed}
-                          · code changed{/if}{#if m.reason} · {m.reason}{/if}</span
+                          · code changed{/if}{#if m.reason}
+                          · {m.reason}{/if}</span
                       >
                     </div>
                   {:else}
-          {@const run = item.run}
-          {@const open = openPipelineRuns[run.dir]}
-          <div
-            id="run-{run.dir}"
-            class="px-3 py-2 text-xs space-y-1 {run.dir === linkedRun
-              ? 'bg-amber-50 ring-1 ring-inset ring-amber-300'
-              : ''}"
-          >
-            <button
-              type="button"
-              class="flex flex-wrap items-center gap-3 w-full text-left"
-              onclick={() => {
-                // `open` is derived from openPipelineRuns: read it before the toggle changes it
-                const opening = !openPipelineRuns[run.dir];
-                openPipelineRuns[run.dir] = opening;
-                if (opening) loadTrace(run.dir);
-              }}
-            >
-              {@render chevron(!!open)}
-              <span
-                class="px-2 py-0.5 rounded border {run.result === 'passed'
-                  ? 'bg-green-50 text-green-700 border-green-200'
-                  : run.result === 'running'
-                    ? 'bg-amber-50 text-amber-800 border-amber-300 animate-pulse'
-                    : run.result === 'blocked'
-                      ? 'bg-amber-50 text-amber-800 border-amber-200'
-                      : 'bg-red-50 text-red-700 border-red-200'}">{run.result}</span
-              >
-              <span class="font-medium">{run.name}</span>
-              {#if run.issue}
-                {@const [repo, number] = run.issue.split('#')}
-                <a
-                  class="hover:underline font-medium"
-                  href="https://github.com/{repo}/issues/{number}"
-                  target="_blank"
-                  rel="noreferrer"
-                  onclick={(e) => e.stopPropagation()}
-                  >{repo.replace('Appmixer-ai/appmixer-', '')}#{number}</a
-                >
-              {:else if run.pr}
-                <a
-                  class="hover:underline font-medium"
-                  href="https://github.com/Appmixer-ai/appmixer-connectors/pull/{run.pr}"
-                  target="_blank"
-                  rel="noreferrer"
-                  onclick={(e) => e.stopPropagation()}>PR #{run.pr}</a
-                >
-              {/if}
-              {#if run.target && run.target !== run.issue}
-                {@const [repo, number] = run.target.split('#')}
-                <a
-                  class="hover:underline"
-                  href="https://github.com/{repo}/issues/{number}"
-                  target="_blank"
-                  rel="noreferrer"
-                  onclick={(e) => e.stopPropagation()}
-                  >card {repo.replace('Appmixer-ai/appmixer-', '')}#{number}</a
-                >
-              {/if}
-              {#if run.prUrl && !run.pr}
-                <a
-                  class="hover:underline font-medium"
-                  href={run.prUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  onclick={(e) => e.stopPropagation()}>→ PR #{run.prUrl.split('/').pop()}</a
-                >
-              {/if}
-              <span title={stamp(run.at)}>{ago(run.at)}</span>
-              <span class="text-muted-foreground">
-                {#if run.result === 'running'}running for {seconds(
-                    Math.round((Date.now() - new Date(run.at).getTime()) / 1000)
-                  )}{:else}{seconds(run.durationSec)}{/if}
-              </span>
-              {#if run.agent?.costUsd}<span class="text-muted-foreground"
-                  >${run.agent.costUsd.toFixed(2)}</span
-                >{/if}
-              {#if run.summary}<span
-                  class="text-muted-foreground truncate max-w-2xl"
-                  title={run.summary}>{run.summary}</span
-                >{/if}
-            </button>
-            {#if open}
-              <div class="pl-6 space-y-2">
-                <div class="text-muted-foreground">
-                  run <code>{run.dir}</code> · {run.hookId} · started {stamp(run.at)}{#if run.finishedAt}
-                    · finished {stamp(run.finishedAt)}{/if}{#if run.agent}
-                    · {run.agent.model}{/if}
-                </div>
-                <!-- The trace: card move → dispatcher integration → OpenClaw hook → host run →
-                     results back → result integration (comment, card move) → next move -->
-                <div class="border rounded p-2 space-y-1">
-                  <div class="text-muted-foreground">Trace</div>
-                  {#if !traces[run.dir] || traces[run.dir].loading}
-                    <div class="text-muted-foreground">Searching the Appmixer log…</div>
-                  {:else if traces[run.dir].error}
-                    <div class="text-red-700">
-                      {traces[run.dir].error}
+                    {@const run = item.run}
+                    {@const open = openPipelineRuns[run.dir]}
+                    <div
+                      id="run-{run.dir}"
+                      class="px-3 py-2 text-xs space-y-1 {run.dir === linkedRun
+                        ? 'bg-amber-50 ring-1 ring-inset ring-amber-300'
+                        : ''}"
+                    >
                       <button
                         type="button"
-                        class="underline ml-2"
-                        onclick={() => loadTrace(run.dir)}>retry</button
+                        class="flex flex-wrap items-center gap-3 w-full text-left"
+                        onclick={() => {
+                          // `open` is derived from openPipelineRuns: read it before the toggle changes it
+                          const opening = !openPipelineRuns[run.dir];
+                          openPipelineRuns[run.dir] = opening;
+                          if (opening) loadTrace(run.dir);
+                        }}
                       >
-                    </div>
-                  {:else}
-                    <ol class="space-y-1">
-                      {#each traces[run.dir].events as event, i (i)}
-                        {@const source = SOURCES[event.source] || SOURCES.host}
-                        {@const key = `${run.dir}:${i}`}
-                        <li class="flex flex-wrap items-baseline gap-2">
-                          <span class="font-mono text-muted-foreground w-16 shrink-0"
-                            >{clock(event.at)}</span
+                        {@render chevron(!!open)}
+                        <span
+                          class="px-2 py-0.5 rounded border {run.result === 'passed'
+                            ? 'bg-green-50 text-green-700 border-green-200'
+                            : run.result === 'running'
+                              ? 'bg-amber-50 text-amber-800 border-amber-300 animate-pulse'
+                              : run.result === 'blocked'
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : 'bg-red-50 text-red-700 border-red-200'}">{run.result}</span
+                        >
+                        <span class="font-medium">{run.name}</span>
+                        {#if run.issue}
+                          {@const [repo, number] = run.issue.split('#')}
+                          <a
+                            class="hover:underline font-medium"
+                            href="https://github.com/{repo}/issues/{number}"
+                            target="_blank"
+                            rel="noreferrer"
+                            onclick={(e) => e.stopPropagation()}
+                            >{repo.replace('Appmixer-ai/appmixer-', '')}#{number}</a
                           >
-                          <span class="px-1.5 py-0.5 rounded border w-20 text-center shrink-0 {source.cls}"
-                            >{source.tag}</span
+                        {:else if run.pr}
+                          <a
+                            class="hover:underline font-medium"
+                            href="https://github.com/Appmixer-ai/appmixer-connectors/pull/{run.pr}"
+                            target="_blank"
+                            rel="noreferrer"
+                            onclick={(e) => e.stopPropagation()}>PR #{run.pr}</a
                           >
-                          <span
-                            class={event.status === 'error'
-                              ? 'text-red-700 font-medium'
-                              : event.status === 'running'
-                                ? 'text-amber-800 font-medium'
-                                : event.status === 'info'
-                                  ? 'text-muted-foreground italic'
-                                  : 'font-medium'}
-                            >{event.status === 'error' ? '✗ ' : ''}{event.title}</span
-                          >
-                          {#if event.detail}<span class="text-muted-foreground">{event.detail}</span
-                            >{/if}
-                          {#if event.steps?.length && !event.run}
-                            <button
-                              type="button"
-                              class="text-muted-foreground underline"
-                              onclick={() => (openTraceSteps[key] = !openTraceSteps[key])}
-                              >{openTraceSteps[key] ? 'hide' : `${event.steps.length} steps`}</button
-                            >
-                          {/if}
-                          {#if event.flowId}
-                            <a
-                              class="text-muted-foreground hover:underline inline-flex items-center gap-0.5"
-                              href={event.flowId}
-                              target="_blank"
-                              rel="noreferrer">designer <ExternalLink class="h-3 w-3" /></a
-                            >
-                          {/if}
-                        </li>
-                        {#if event.run}
-                          <!-- The run as the integration panels draw it: open it for every
-                               component and what it received and sent -->
-                          <li class="ml-40 border rounded bg-background px-2">
-                            {@render step(tracePanel, key, event.run.root, event.run, true)}
-                          </li>
-                        {:else if openTraceSteps[key]}
-                          <li class="pl-40">
-                            <ol class="list-decimal pl-4 text-muted-foreground">
-                              {#each event.steps as step}
-                                <li class={step.error ? 'text-red-700' : ''}>
-                                  {step.label}{step.port ? ` → ${step.port}` : ''}{step.text
-                                    ? ` · ${step.text}`
-                                    : ''}
-                                </li>
-                              {/each}
-                            </ol>
-                          </li>
                         {/if}
-                      {/each}
-                    </ol>
-                  {/if}
-                </div>
-                {#if run.result === 'running'}
-                  <div class="text-amber-800">
-                    Still running. The agent's steps show here once its turn ends; the host status is
-                    rebuilt every minute, so refresh for news.
-                  </div>
-                {:else if run.result === 'unfinished'}
-                  <div class="text-red-700">
-                    No result after 3 hours: the run died without reporting. Move the card again to
-                    restart the stage.
-                  </div>
-                {/if}
-                {#if run.summary}
-                  <div class="whitespace-pre-wrap">{run.summary}</div>
-                {/if}
-                {#if run.report}
-                  <div class="whitespace-pre-wrap border-l-2 border-amber-300 pl-2">
-                    {run.report}
-                  </div>
-                {/if}
-                {#if run.log?.length}
-                  <div>
-                    <div class="text-muted-foreground">Runner log (last {run.log.length} lines)</div>
-                    <pre
-                      class="whitespace-pre-wrap bg-muted/50 rounded p-2 font-mono text-[11px]">{run.log.join(
-                        '\n'
-                      )}</pre>
-                  </div>
-                {/if}
-                {#if run.agent?.steps?.length}
-                  {@const full = agentSteps[run.dir]}
-                  <div>
-                    <div class="text-muted-foreground">
-                      Agent steps ({seconds(run.agent.durationSec)}{#if run.agent.toolCalls}, {run.agent
-                          .toolCalls} calls{/if}){#if full?.loading}
-                        · loading the details…{:else if full?.error}
-                        · <span class="text-red-700">{full.error}</span>
-                        <button
-                          type="button"
-                          class="underline"
-                          onclick={() => loadAgentSteps(run.dir, true)}>retry</button
-                        >{/if}
+                        {#if run.target && run.target !== run.issue}
+                          {@const [repo, number] = run.target.split('#')}
+                          <a
+                            class="hover:underline"
+                            href="https://github.com/{repo}/issues/{number}"
+                            target="_blank"
+                            rel="noreferrer"
+                            onclick={(e) => e.stopPropagation()}
+                            >card {repo.replace('Appmixer-ai/appmixer-', '')}#{number}</a
+                          >
+                        {/if}
+                        {#if run.prUrl && !run.pr}
+                          <a
+                            class="hover:underline font-medium"
+                            href={run.prUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            onclick={(e) => e.stopPropagation()}
+                            >→ PR #{run.prUrl.split('/').pop()}</a
+                          >
+                        {/if}
+                        <span title={stamp(run.at)}>{ago(run.at)}</span>
+                        <span class="text-muted-foreground">
+                          {#if run.result === 'running'}running for {seconds(
+                              Math.round((Date.now() - new Date(run.at).getTime()) / 1000)
+                            )}{:else}{seconds(run.durationSec)}{/if}
+                        </span>
+                        {#if run.agent?.costUsd}<span class="text-muted-foreground"
+                            >${run.agent.costUsd.toFixed(2)}</span
+                          >{/if}
+                        {#if run.summary}<span
+                            class="text-muted-foreground truncate max-w-2xl"
+                            title={run.summary}>{run.summary}</span
+                          >{/if}
+                      </button>
+                      {#if open}
+                        <div class="pl-6 space-y-2">
+                          <div class="text-muted-foreground">
+                            run <code>{run.dir}</code> · {run.hookId} · started {stamp(
+                              run.at
+                            )}{#if run.finishedAt}
+                              · finished {stamp(run.finishedAt)}{/if}{#if run.agent}
+                              · {run.agent.model}{/if}
+                          </div>
+                          <!-- The trace: card move → dispatcher integration → OpenClaw hook → host run →
+                     results back → result integration (comment, card move) → next move -->
+                          <div class="border rounded p-2 space-y-1">
+                            <div class="text-muted-foreground">Trace</div>
+                            {#if !traces[run.dir] || traces[run.dir].loading}
+                              <div class="text-muted-foreground">Searching the Appmixer log…</div>
+                            {:else if traces[run.dir].error}
+                              <div class="text-red-700">
+                                {traces[run.dir].error}
+                                <button
+                                  type="button"
+                                  class="underline ml-2"
+                                  onclick={() => loadTrace(run.dir)}>retry</button
+                                >
+                              </div>
+                            {:else}
+                              <ol class="space-y-1">
+                                {#each traces[run.dir].events as event, i (i)}
+                                  {@const source = SOURCES[event.source] || SOURCES.host}
+                                  {@const key = `${run.dir}:${i}`}
+                                  <li class="flex flex-wrap items-baseline gap-2">
+                                    <span class="font-mono text-muted-foreground w-16 shrink-0"
+                                      >{clock(event.at)}</span
+                                    >
+                                    <span
+                                      class="px-1.5 py-0.5 rounded border w-20 text-center shrink-0 {source.cls}"
+                                      >{source.tag}</span
+                                    >
+                                    <span
+                                      class={event.status === 'error'
+                                        ? 'text-red-700 font-medium'
+                                        : event.status === 'running'
+                                          ? 'text-amber-800 font-medium'
+                                          : event.status === 'info'
+                                            ? 'text-muted-foreground italic'
+                                            : 'font-medium'}
+                                      >{event.status === 'error' ? '✗ ' : ''}{event.title}</span
+                                    >
+                                    {#if event.detail}<span class="text-muted-foreground"
+                                        >{event.detail}</span
+                                      >{/if}
+                                    {#if event.steps?.length && !event.run}
+                                      <button
+                                        type="button"
+                                        class="text-muted-foreground underline"
+                                        onclick={() => (openTraceSteps[key] = !openTraceSteps[key])}
+                                        >{openTraceSteps[key]
+                                          ? 'hide'
+                                          : `${event.steps.length} steps`}</button
+                                      >
+                                    {/if}
+                                    {#if event.flowId}
+                                      <a
+                                        class="text-muted-foreground hover:underline inline-flex items-center gap-0.5"
+                                        href={event.flowId}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        >designer <ExternalLink class="h-3 w-3" /></a
+                                      >
+                                    {/if}
+                                  </li>
+                                  {#if event.run}
+                                    <!-- The run as the integration panels draw it: open it for every
+                               component and what it received and sent -->
+                                    <li class="ml-40 border rounded bg-background px-2">
+                                      {@render step(
+                                        tracePanel,
+                                        key,
+                                        event.run.root,
+                                        event.run,
+                                        true
+                                      )}
+                                    </li>
+                                  {:else if openTraceSteps[key]}
+                                    <li class="pl-40">
+                                      <ol class="list-decimal pl-4 text-muted-foreground">
+                                        {#each event.steps as step}
+                                          <li class={step.error ? 'text-red-700' : ''}>
+                                            {step.label}{step.port
+                                              ? ` → ${step.port}`
+                                              : ''}{step.text ? ` · ${step.text}` : ''}
+                                          </li>
+                                        {/each}
+                                      </ol>
+                                    </li>
+                                  {/if}
+                                {/each}
+                              </ol>
+                            {/if}
+                          </div>
+                          {#if run.result === 'running'}
+                            <div class="text-amber-800">
+                              Still running. The agent's steps show here once its turn ends; the
+                              host status is rebuilt every minute, so refresh for news.
+                            </div>
+                          {:else if run.result === 'unfinished'}
+                            <div class="text-red-700">
+                              No result after 3 hours: the run died without reporting. Move the card
+                              again to restart the stage.
+                            </div>
+                          {/if}
+                          {#if run.summary}
+                            <div class="whitespace-pre-wrap">{run.summary}</div>
+                          {/if}
+                          {#if run.report}
+                            <div class="whitespace-pre-wrap border-l-2 border-amber-300 pl-2">
+                              {run.report}
+                            </div>
+                          {/if}
+                          {#if run.log?.length}
+                            <div>
+                              <div class="text-muted-foreground">
+                                Runner log (last {run.log.length} lines)
+                              </div>
+                              <pre
+                                class="whitespace-pre-wrap bg-muted/50 rounded p-2 font-mono text-[11px]">{run.log.join(
+                                  '\n'
+                                )}</pre>
+                            </div>
+                          {/if}
+                          {#if run.agent?.steps?.length}
+                            {@const full = agentSteps[run.dir]}
+                            <div>
+                              <div class="text-muted-foreground">
+                                Agent steps ({seconds(
+                                  run.agent.durationSec
+                                )}{#if run.agent.toolCalls}, {run.agent.toolCalls} calls{/if}){#if full?.loading}
+                                  · loading the details…{:else if full?.error}
+                                  · <span class="text-red-700">{full.error}</span>
+                                  <button
+                                    type="button"
+                                    class="underline"
+                                    onclick={() => loadAgentSteps(run.dir, true)}>retry</button
+                                  >{/if}
+                              </div>
+                              {#if full?.steps?.length}
+                                <ol class="text-xs">
+                                  {#each full.steps as s, i (i)}
+                                    {@render agentStep(run.dir, s, i)}
+                                  {/each}
+                                </ol>
+                              {:else}
+                                <ol class="list-decimal pl-4 text-muted-foreground">
+                                  {#each run.agent.steps as step}<li>{step}</li>{/each}
+                                </ol>
+                              {/if}
+                            </div>
+                          {/if}
+                          {#if run.callback?.length}
+                            <div>
+                              <div class="text-muted-foreground">Results sent to Appmixer</div>
+                              <pre
+                                class="whitespace-pre-wrap bg-muted/50 rounded p-2 font-mono text-[11px]">{run.callback.join(
+                                  '\n'
+                                )}</pre>
+                            </div>
+                          {/if}
+                        </div>
+                      {/if}
                     </div>
-                    {#if full?.steps?.length}
-                      <ol class="text-xs">
-                        {#each full.steps as s, i (i)}
-                          {@render agentStep(run.dir, s, i)}
-                        {/each}
-                      </ol>
-                    {:else}
-                      <ol class="list-decimal pl-4 text-muted-foreground">
-                        {#each run.agent.steps as step}<li>{step}</li>{/each}
-                      </ol>
-                    {/if}
-                  </div>
-                {/if}
-                {#if run.callback?.length}
-                  <div>
-                    <div class="text-muted-foreground">Results sent to Appmixer</div>
-                    <pre
-                      class="whitespace-pre-wrap bg-muted/50 rounded p-2 font-mono text-[11px]">{run.callback.join(
-                        '\n'
-                      )}</pre>
-                  </div>
-                {/if}
-              </div>
-            {/if}
-          </div>
                   {/if}
                 {/each}
               </div>
@@ -1859,6 +1914,166 @@
     {/if}
   </section>
 
+  <!-- Connector completeness: which existing connectors were compared with the competitors -->
+  <section id="completeness" class="space-y-3">
+    <div class="flex items-baseline justify-between gap-4">
+      <h2 class="text-xl font-semibold">Connector completeness</h2>
+      <span class="text-xs text-muted-foreground">
+        Mon, Wed, Fri 3:30 · one connector per run · rechecked after {completeness?.recheckDays ??
+          120} days, a failed one after {completeness?.retryDays ?? 14} days
+      </span>
+    </div>
+    {#if data.completeness?.error}
+      <div class="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-700">
+        {data.completeness.error}
+      </div>
+    {:else if completeness}
+      <div class="text-sm">
+        <span class="font-medium"
+          >{completeness.total - completeness.waiting.length} of {completeness.total} checked</span
+        >
+        · {completeness.waiting.length} waiting · {completeness.open} of {completeness.cap} issues open
+        {#if completeness.waiting.length}· next
+          <span class="font-medium">{completeness.waiting[0].connector}</span>{/if}
+        · ${completeness.cost.toFixed(2)} so far
+        {#if completeness.lastRun}· last run {ago(completeness.lastRun)}{/if}
+      </div>
+      {#if completeness.open >= completeness.cap}
+        <div class="bg-amber-50 border border-amber-200 rounded-lg p-3 text-sm text-amber-800">
+          Paused: {completeness.open} completeness issues are open, the cap is {completeness.cap}.
+          The flow checks the next connector once one of them is built or closed.
+        </div>
+      {/if}
+
+      <div class="grid gap-4 lg:grid-cols-2">
+        <div class="space-y-2">
+          <h3 class="text-sm font-medium">Checked</h3>
+          <div class="border rounded-lg divide-y">
+            {#each completeness.checked as c (c.connector)}
+              <div class="p-2 px-3 space-y-0.5">
+                <div class="flex items-center gap-3 text-sm">
+                  <span class="w-6 text-right text-xs tabular-nums text-muted-foreground"
+                    >{c.position ?? ''}</span
+                  >
+                  <span class="font-medium">{c.connector}</span>
+                  <span class="text-xs text-muted-foreground" title={c.at}>{ago(c.at)}</span>
+                  <span class="ml-auto flex items-center gap-2 text-xs">
+                    {#if !c.ok}
+                      <span
+                        class="px-2 py-0.5 rounded bg-red-100 text-red-800"
+                        title="The check is retried {inDays(c.dueAt)}"
+                        >failed · retry {inDays(c.dueAt)}</span
+                      >
+                    {:else if c.issue}
+                      {@const closed = c.issue.state === 'CLOSED'}
+                      {@const rejected = c.issue.stateReason === 'NOT_PLANNED'}
+                      {#if !closed && c.issue.status}
+                        <span class="text-muted-foreground">{c.issue.status}</span>
+                      {/if}
+                      <a
+                        class="px-2 py-0.5 rounded hover:underline {rejected
+                          ? 'bg-red-100 text-red-800'
+                          : closed
+                            ? 'bg-green-100 text-green-800'
+                            : 'bg-blue-100 text-blue-800'}"
+                        href={c.issue.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        title={c.issue.title}
+                        >#{c.issue.number}
+                        {rejected ? 'turned down' : closed ? 'done' : 'open'}</a
+                      >
+                    {:else if c.complete}
+                      <span class="px-2 py-0.5 rounded bg-muted text-muted-foreground"
+                        >nothing missing</span
+                      >
+                    {:else}
+                      <span class="px-2 py-0.5 rounded bg-muted text-muted-foreground"
+                        >{c.items} items, no issue found</span
+                      >
+                    {/if}
+                  </span>
+                </div>
+                {#if !c.ok && c.reason}
+                  <div class="pl-9 text-xs text-red-700">{c.reason}</div>
+                {/if}
+              </div>
+            {:else}
+              <div class="p-3 text-sm text-muted-foreground">No connector checked yet.</div>
+            {/each}
+          </div>
+        </div>
+
+        <div class="space-y-2">
+          <h3 class="text-sm font-medium">
+            Waiting, in order
+            <span class="font-normal text-xs text-muted-foreground"
+              >· biggest gap in component count first</span
+            >
+          </h3>
+          <div class="border rounded-lg divide-y">
+            {#each completenessAllWaiting ? completeness.waiting : completeness.waiting.slice(0, COMPLETENESS_WAITING_SHOWN) as w, i (w.connector)}
+              <div class="p-2 px-3 flex items-center gap-3 text-sm">
+                <span class="w-6 text-right text-xs tabular-nums text-muted-foreground"
+                  >{w.position}</span
+                >
+                <span class="font-medium">{w.connector}</span>
+                {#if i === 0}
+                  <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-xs">next</span>
+                {/if}
+                {#if w.again}
+                  <span class="text-xs text-muted-foreground">again</span>
+                {/if}
+                <span
+                  class="ml-auto text-xs tabular-nums text-muted-foreground"
+                  title="Components here and the most at a competitor ({w.competitors.join(', ')})"
+                  >{w.ours ?? '?'} vs {w.theirs ?? '?'}</span
+                >
+              </div>
+            {:else}
+              <div class="p-3 text-sm text-muted-foreground">
+                Every connector was checked in the last {completeness.recheckDays} days or has an open
+                issue.
+              </div>
+            {/each}
+          </div>
+          {#if completeness.waiting.length > COMPLETENESS_WAITING_SHOWN}
+            <button
+              type="button"
+              class="text-xs text-muted-foreground hover:text-foreground underline"
+              onclick={() => (completenessAllWaiting = !completenessAllWaiting)}
+              >{completenessAllWaiting
+                ? 'Show the first ' + COMPLETENESS_WAITING_SHOWN
+                : 'Show all ' + completeness.waiting.length}</button
+            >
+          {/if}
+        </div>
+      </div>
+
+      <div class="text-xs text-muted-foreground space-y-1">
+        <button
+          type="button"
+          class="flex items-center gap-1 hover:text-foreground"
+          aria-expanded={completenessUnmatched}
+          onclick={() => (completenessUnmatched = !completenessUnmatched)}
+        >
+          {@render chevron(completenessUnmatched)}
+          {completeness.unmatched.length} connectors are never compared: no counterpart at Pipedream,
+          Activepieces, n8n or Prismatic
+        </button>
+        {#if completenessUnmatched}
+          <p class="pl-4">{completeness.unmatched.join(', ')}</p>
+        {/if}
+        {#if completeness.scoreboardAt}
+          <p>
+            Order from the scoreboard of {new Date(completeness.scoreboardAt).toLocaleDateString()}:
+            a connector added later is not in the queue until the flow is regenerated.
+          </p>
+        {/if}
+      </div>
+    {/if}
+  </section>
+
   <!-- GitHub Actions -->
   <section id="workflows" class="space-y-3">
     <div class="flex items-baseline justify-between">
@@ -1989,7 +2204,9 @@
               {:else if !deploy.cron.enabled}
                 <Badge variant="outline" class="text-amber-800">disabled</Badge>
               {:else if deploy.cron.lastStatus && deploy.cron.lastStatus !== 'ok'}
-                <Badge variant="outline" class="text-red-700">last run {deploy.cron.lastStatus}</Badge>
+                <Badge variant="outline" class="text-red-700"
+                  >last run {deploy.cron.lastStatus}</Badge
+                >
               {/if}
               {#if deploy.restartPending}
                 <Badge variant="outline" class="text-amber-800">gateway restart pending</Badge>
@@ -1998,7 +2215,8 @@
                 <span class="text-muted-foreground"
                   >runs <a
                     class="hover:underline"
-                    href="https://github.com/Appmixer-ai/appmixer-components/commit/{deploy.commit.sha}"
+                    href="https://github.com/Appmixer-ai/appmixer-components/commit/{deploy.commit
+                      .sha}"
                     target="_blank"
                     rel="noreferrer"><code>{deploy.commit.sha.slice(0, 8)}</code></a
                   >
@@ -2007,7 +2225,9 @@
               {/if}
               {#if deploy.cron}
                 <span class="text-muted-foreground"
-                  >· checks every {deploy.cron.everyMin} min, last {ago(deploy.cron.lastRunAt)}</span
+                  >· checks every {deploy.cron.everyMin} min, last {ago(
+                    deploy.cron.lastRunAt
+                  )}</span
                 >
               {/if}
             </div>
@@ -2030,7 +2250,9 @@
 
         <!-- Every hook the gateway maps, one line each -->
         <div class="text-xs">
-          <div class="font-medium text-sm mb-1">Hooks on {openclaw.publicHost || 'the gateway'}</div>
+          <div class="font-medium text-sm mb-1">
+            Hooks on {openclaw.publicHost || 'the gateway'}
+          </div>
           <table class="w-full">
             <tbody class="divide-y">
               {#each openclaw.hooks || [] as hook (hook.id)}
@@ -2046,7 +2268,8 @@
                     >{String(hook.model || '').replace(/^anthropic\//, '')}</td
                   >
                   <td class="py-1 pr-3 text-muted-foreground whitespace-nowrap"
-                    >{hook.sessionMode || '—'}{#if hook.sessionMode === 'persistent' && hook.sessionKey}
+                    >{hook.sessionMode ||
+                      '—'}{#if hook.sessionMode === 'persistent' && hook.sessionKey}
                       <code class="ml-1">{hook.sessionKey}</code>{/if}</td
                   >
                   <td class="py-1 text-muted-foreground whitespace-nowrap text-right"
@@ -2072,7 +2295,8 @@
                       : 'bg-muted text-muted-foreground border-border'}">{m.status}</span
                 >
                 <a class="hover:underline font-medium" href={m.url} target="_blank" rel="noreferrer"
-                  >PR #{m.pr}{#if m.title} · {m.title}{/if}</a
+                  >PR #{m.pr}{#if m.title}
+                    · {m.title}{/if}</a
                 >
                 <span class="text-muted-foreground" title={stamp(m.at)}>{ago(m.at)}</span>
                 <span class="text-muted-foreground"
