@@ -5,8 +5,32 @@ import { getUserSettings, SETTING_KEYS } from '$lib/db/settings.js';
 const tokenCache = new Map();
 const TOKEN_TTL = 55 * 60 * 1000; // 55 minutes
 
+/** @param {string|undefined|null} url */
+const normalizeUrl = (url) => (url || '').trim().toLowerCase().replace(/\/+$/, '');
+
 /**
- * Get Appmixer configuration (from DB settings or env defaults)
+ * Whether a base URL + username pair is the env account — the only place the
+ * env password may be sent.
+ * @param {string} baseUrl
+ * @param {string} username
+ * @returns {boolean}
+ */
+export function isEnvAccount(baseUrl, username) {
+  return (
+    !!APPMIXER_BASE_URL &&
+    !!APPMIXER_USERNAME &&
+    normalizeUrl(baseUrl) === normalizeUrl(APPMIXER_BASE_URL) &&
+    (username || '').trim().toLowerCase() === APPMIXER_USERNAME.trim().toLowerCase()
+  );
+}
+
+/**
+ * Get Appmixer configuration (from DB settings or env defaults).
+ *
+ * SECURITY: the env credentials are used as a whole. A user's own base URL
+ * never borrows the env password — it would be POSTed to /user/auth of
+ * whatever URL was typed in Settings — except when the URL and username are
+ * the env ones.
  * @param {string} userId - User ID (email)
  * @returns {Promise<{baseUrl: string, username: string, password: string}>}
  */
@@ -19,11 +43,20 @@ export async function getAppmixerConfig(userId) {
       ])
     : {};
 
-  return {
-    baseUrl: settings[SETTING_KEYS.APPMIXER_BASE_URL] || APPMIXER_BASE_URL || '',
-    username: settings[SETTING_KEYS.APPMIXER_USERNAME] || APPMIXER_USERNAME || '',
-    password: settings[SETTING_KEYS.APPMIXER_PASSWORD] || APPMIXER_PASSWORD || ''
-  };
+  const baseUrl = settings[SETTING_KEYS.APPMIXER_BASE_URL];
+  if (!baseUrl) {
+    return {
+      baseUrl: APPMIXER_BASE_URL || '',
+      username: APPMIXER_USERNAME || '',
+      password: APPMIXER_PASSWORD || ''
+    };
+  }
+
+  const username = settings[SETTING_KEYS.APPMIXER_USERNAME] || '';
+  const password =
+    settings[SETTING_KEYS.APPMIXER_PASSWORD] ||
+    (isEnvAccount(baseUrl, username) ? APPMIXER_PASSWORD || '' : '');
+  return { baseUrl, username, password };
 }
 
 /**
