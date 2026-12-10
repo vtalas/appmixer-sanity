@@ -9,7 +9,6 @@ import {
     resolveAuthHub
 } from '$lib/server/authhub/hub.js';
 import { describeSource, getPackSources } from '$lib/server/authhub/pack.js';
-import { configKeysOf } from '$lib/authhub-config.js';
 
 /** @type {import('./$types').PageServerLoad} */
 export async function load({ fetch, locals, url, cookies }) {
@@ -70,17 +69,9 @@ export async function load({ fetch, locals, url, cookies }) {
             throw new Error(data.error || `HTTP ${listRes.status}`);
         }
 
-        const data = await listRes.json();
-        /** @type {Array<{serviceId: string, [key: string]: unknown}>} */
-        let authhubConnectors = [];
-        if (Array.isArray(data)) {
-            authhubConnectors = data;
-        } else if (data && typeof data === 'object') {
-            authhubConnectors = Object.entries(data).map(([key, value]) => ({
-                service: key,
-                .../** @type {any} */ (value)
-            }));
-        }
+        // Already stripped to ids and config key names by the endpoint
+        /** @type {Array<{serviceId: string, configKeys: string[]}>} */
+        const authhubConnectors = await listRes.json();
 
         // GitHub oauth2 connectors + cached versions
         /** @type {Array<{serviceId: string, path: string}>} */
@@ -104,7 +95,7 @@ export async function load({ fetch, locals, url, cookies }) {
                 // never ship client secrets to the browser — key names only
                 serviceId: c.serviceId,
                 source: githubIds.has(c.serviceId) ? 'both' : 'authhub',
-                configKeys: configKeysOf(c)
+                configKeys: c.configKeys
             });
         }
 

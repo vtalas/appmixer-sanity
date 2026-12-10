@@ -1,4 +1,5 @@
 import { json, error } from '@sveltejs/kit';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { env } from '$env/dynamic/private';
 import { tickPass, tickLoop } from '$lib/server/e2e/runner.js';
 import { scanE2EFlows } from '$lib/server/e2e/scan.js';
@@ -19,7 +20,7 @@ const DEFAULT_BUDGET_MS = 250_000;
  * - loop=1      keep ticking until the queue drains or the time budget runs out
  *
  * Auth: `Authorization: Bearer <CRON_SECRET>` (what Vercel Cron sends when the
- * CRON_SECRET env var is set) or `?secret=<CRON_SECRET>`.
+ * CRON_SECRET env var is set). Not a query parameter: URLs end up in access logs.
  */
 export async function GET({ request, url }) {
   const secret = env.CRON_SECRET;
@@ -28,8 +29,8 @@ export async function GET({ request, url }) {
   }
 
   const authHeader = request.headers.get('authorization') || '';
-  const provided = authHeader.replace(/^Bearer\s+/i, '') || url.searchParams.get('secret') || '';
-  if (provided !== secret) {
+  const provided = authHeader.replace(/^Bearer\s+/i, '');
+  if (!sameSecret(provided, secret)) {
     throw error(401, 'Unauthorized');
   }
 
@@ -71,4 +72,14 @@ export async function GET({ request, url }) {
     console.error('Cron runner tick failed:', e);
     throw error(500, e.message || 'Cron tick failed');
   }
+}
+
+/**
+ * Constant-time comparison (hashing first makes the lengths equal).
+ * @param {string} a
+ * @param {string} b
+ */
+function sameSecret(a, b) {
+  const digest = (/** @type {string} */ v) => createHash('sha256').update(v).digest();
+  return timingSafeEqual(digest(a), digest(b));
 }
