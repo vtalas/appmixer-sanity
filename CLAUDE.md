@@ -228,15 +228,15 @@ Every route that talks to Auth Hub or stores per-connector data takes `?env=prod
 
 | Route | Methods | Description |
 |---|---|---|
-| `+server.js` | GET | List all connectors from Auth Hub (`GET /service-config`) |
+| `+server.js` | GET | List all connectors from Auth Hub (`GET /service-config`) as `[{serviceId, configKeys}]` — key names only, never values (any signed-in user can call it; upstream objects carry `clientSecret`) |
 | `bundle/+server.js` | GET | Read cached bundle info (version, icon, label) from disk for all connectors of the environment |
-| `bundle/+server.js` | POST | Download bundle ZIP from Auth Hub for a single `serviceId`, extract to the environment's local cache, return version |
+| `bundle/+server.js` | POST | Download bundle ZIP from Auth Hub for a single `serviceId`, extract to the environment's local cache (entries resolving outside it are refused), return version |
 | `bundle-download/+server.js` | GET | Proxy-download a connector bundle ZIP to the browser as `<selector>.zip` (auth required) |
 | `connector/+server.js` | DELETE | Delete service config + bundle from Auth Hub (admin only) |
 | `github-oauth/+server.js` | GET | Return cached GitHub oauth2 connector list from DB (environment-independent) |
 | `github-oauth/+server.js` | POST | Scan GitHub repo for oauth2 connectors + bundle.json versions, save to DB, return result |
 | `notes/+server.js` | POST | Save per-connector notes to DB (auth required) |
-| `service-config/+server.js` | GET | Fetch service config for a single connector; `?whitelist=1` fetches the whitelist instead (auth required) |
+| `service-config/+server.js` | GET | Fetch service config for a single connector; `?whitelist=1` fetches the whitelist instead (admin only — it holds `clientSecret`) |
 | `service-config/+server.js` | PUT | Update service config for a connector (admin only) |
 | `service-config/whitelist-key/+server.js` | PUT | Add a single whitelist key for a connector (admin only) |
 | `service-config/whitelist-key/+server.js` | DELETE | Remove a single whitelist key from a connector (admin only) |
@@ -353,3 +353,12 @@ node --env-file=.env scripts/publish-integration.js <flow.json>
 Stop the original flow only after the instance has handled a real event, and leave it stopped — not deleted — as the fallback for a while. Retry its dead-letter queue before stopping it: `appmixer dead-letter retry` into a stopped flow loses the message.
 
 **Delete** under "My automations" deletes the running instance itself; whatever it automated stops until someone activates it again.
+
+## Security notes
+
+- **Secrets never reach a non-admin browser.** Auth Hub service configs carry `clientSecret`: list endpoints answer key names only, single-config reads are admin-only.
+- **Env Appmixer credentials are used as a whole** (`getAppmixerConfig()`): a user's own base URL never borrows `APPMIXER_PASSWORD`, unless URL and username are the env ones (`isEnvAccount()`). Settings refuse another instance without its own password.
+- **Credentials in `user_settings`** (`github_token`, `appmixer_password`) are AES-256-GCM encrypted (`enc:v1:` prefix) with a key from `SETTINGS_ENCRYPTION_KEY`, else `AUTH_SECRET` (`src/lib/db/settings.js`). Plaintext rows from before are re-saved encrypted on first read. Changing the key makes stored credentials read as unset — users enter them again.
+- **Pages served from a repository** (`serveRepoPage()`, `/automations/map`, `/cloud-flows/page`) get `Content-Security-Policy: sandbox …` without `allow-same-origin`: their scripts run, but in an opaque origin without the session cookie.
+- **Sign-in** requires the Google ID token's `hd === 'appmixer.ai'` and `email_verified`; the `hd` authorization param only filters the account chooser.
+- **Cron** (`/api/public/e2e-runner/tick`) accepts the secret only as `Authorization: Bearer`, compared in constant time.

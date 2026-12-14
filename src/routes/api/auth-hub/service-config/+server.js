@@ -5,11 +5,14 @@ import { authHubFetch, resolveAuthHubFromUrl } from '$lib/server/authhub/hub.js'
 /**
  * GET — fetch service config for a single connector from the `?env=` Auth Hub;
  * `?whitelist=1` fetches its whitelist instead.
+ *
+ * Admin-only: the config holds the connector's clientSecret. Details and the
+ * upload dialogs that read it are shown to admins only.
  */
 export async function GET({ url, locals }) {
     const session = await locals.auth();
-    if (!session?.user?.email) {
-        return json({ error: 'Unauthorized' }, { status: 401 });
+    if (!isAdmin(session?.user?.email)) {
+        return json({ error: 'Forbidden' }, { status: 403 });
     }
 
     const serviceId = url.searchParams.get('serviceId');

@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { authHubFetch, isAuthHubEnv, resolveAuthHubFromUrl } from '$lib/server/authhub/hub.js';
 import { writeFile, mkdir, readFile, readdir, rm, access } from 'fs/promises';
-import { join, resolve } from 'path';
+import { join, resolve, sep } from 'path';
 import { inflateRawSync } from 'zlib';
 import { setAuthHubConnectorInfo } from '$lib/db/authhub.js';
 
@@ -50,7 +50,12 @@ async function extractZip(buf, destDir) {
         const localExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
         const dataStart = localHeaderOffset + 30 + localFileNameLen + localExtraLen;
 
-        const filePath = join(destDir, fileName);
+        // Zip-slip: an entry named "../x" or "/x" must not land outside destDir
+        const root = resolve(destDir);
+        const filePath = resolve(root, fileName);
+        if (!filePath.startsWith(root + sep)) {
+            throw new Error(`Invalid ZIP: entry "${fileName}" points outside the bundle`);
+        }
 
         if (fileName.endsWith('/')) {
             await mkdir(filePath, { recursive: true });

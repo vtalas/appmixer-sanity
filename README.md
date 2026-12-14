@@ -56,7 +56,7 @@ All E2E and PR data shown by the app comes from DB caches refreshed by explicit 
 GET /api/public/e2e-runner/tick
 ```
 
-**Auth:** `Authorization: Bearer <CRON_SECRET>` header or `?secret=<CRON_SECRET>` query param. Returns `503` when `CRON_SECRET` is not configured. Runs with env credentials (not a user session).
+**Auth:** `Authorization: Bearer <CRON_SECRET>` header only (no query parameter — URLs end up in access logs). Returns `503` when `CRON_SECRET` is not configured. Runs with env credentials (not a user session).
 
 **Query parameters** (combine freely):
 

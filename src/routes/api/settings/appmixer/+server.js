@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { getUserSettings, setUserSettings, SETTING_KEYS } from '$lib/db/settings.js';
 import { APPMIXER_BASE_URL, APPMIXER_USERNAME, APPMIXER_PASSWORD } from '$env/static/private';
+import { isEnvAccount } from '$lib/api/appmixer.js';
 
 /** @type {import('./$types').RequestHandler} */
 export async function GET({ locals }) {
@@ -52,8 +53,18 @@ export async function POST({ request, locals }) {
         return json({ success: true });
     }
 
-    if (!baseUrl || !username) {
+    if (typeof baseUrl !== 'string' || typeof username !== 'string' || !baseUrl.trim() || !username.trim()) {
         return json({ error: 'Base URL and username are required' }, { status: 400 });
+    }
+
+    let parsed;
+    try {
+        parsed = new URL(baseUrl.trim());
+    } catch {
+        return json({ error: 'Base URL is not a valid URL' }, { status: 400 });
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return json({ error: 'Base URL must be an http(s) URL' }, { status: 400 });
     }
 
     const settingsToSave = {
@@ -62,8 +73,18 @@ export async function POST({ request, locals }) {
     };
 
     // Only update password if provided
-    if (password && password.trim()) {
+    if (typeof password === 'string' && password.trim()) {
         settingsToSave[SETTING_KEYS.APPMIXER_PASSWORD] = password.trim();
+    } else if (!isEnvAccount(baseUrl, username)) {
+        // The env password is used for the env instance and account only, so
+        // another instance or account needs its own
+        const stored = await getUserSettings(userId, [SETTING_KEYS.APPMIXER_PASSWORD]);
+        if (!stored[SETTING_KEYS.APPMIXER_PASSWORD]) {
+            return json(
+                { error: 'Password is required for an instance or account other than the default one' },
+                { status: 400 }
+            );
+        }
     }
 
     await setUserSettings(userId, settingsToSave);

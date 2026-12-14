@@ -17,13 +17,16 @@ export const { handle, signIn, signOut } = SvelteKitAuth(async (event) => {
 		secret: env.AUTH_SECRET,
 		trustHost: true,
 		callbacks: {
-			async signIn({ user, account, profile }) {
-				// Only allow @appmixer.ai domain
-				const email = user.email || profile?.email;
-				if (!email || !email.endsWith('@appmixer.ai')) {
-					return false;
-				}
-				return true;
+			async signIn({ user, profile }) {
+				// Only allow verified accounts of the appmixer.ai Google Workspace.
+				// `hd` in the authorization params above only filters the account
+				// chooser; the ID token's `hd` claim is what Google vouches for.
+				const email = (profile?.email || user.email || '').toLowerCase();
+				return (
+					profile?.hd === 'appmixer.ai' &&
+					profile?.email_verified === true &&
+					email.endsWith('@appmixer.ai')
+				);
 			},
 			async session({ session, token }) {
 				// Include email in session
