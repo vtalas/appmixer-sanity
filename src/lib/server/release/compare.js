@@ -25,6 +25,10 @@ const GET_RETRIES = 2;
 // A stalled connection must fail fast (and be retried) instead of hanging the
 // page until the function timeout
 const REQUEST_TIMEOUT_MS = 30000;
+// GitHub's secondary rate limit (too many writes in a short time) rejects a
+// request without performing it, so any method can be retried after the wait
+const RATE_LIMIT_RETRIES = 2;
+const RATE_LIMIT_MAX_WAIT_MS = 90000;
 const TREE_CACHE_SIZE = 4;
 
 // Files of recursive trees by tree sha. Content-addressed, so an entry never
@@ -110,7 +114,7 @@ function repoRef(fullName, branch) {
  * @param {any} [body]
  */
 export async function githubRequest(token, method, path, body) {
-  for (let attempt = 0; ; attempt++) {
+  for (let attempt = 0, limited = 0; ; attempt++) {
     // Reads are retried on network errors and 5xx — a multi-MB tree download
     // cut off halfway ("terminated") would otherwise fail the whole page
     const retry = method === 'GET' && attempt < GET_RETRIES;
@@ -138,12 +142,40 @@ export async function githubRequest(token, method, path, body) {
       continue;
     }
     const detail = await response.json().catch(() => null);
+    const wait = rateLimitWait(response, detail, limited);
+    if (wait !== null && limited < RATE_LIMIT_RETRIES && wait <= RATE_LIMIT_MAX_WAIT_MS) {
+      limited++;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      continue;
+    }
     const error = new Error(
       `GitHub ${method} ${path} failed: ${response.status}${detail?.message ? ` ${detail.message}` : ''}`
     );
     /** @type {any} */ (error).status = response.status;
     throw error;
   }
+}
+
+/**
+ * How long to wait before retrying a rate-limited request, null when the
+ * response is not a rate limit. Follows GitHub's guidance: `retry-after` when
+ * present, the reset time when the primary limit is used up, otherwise at
+ * least a minute, longer on each repeat.
+ * @param {Response} response
+ * @param {any} detail - parsed error body
+ * @param {number} limited - how many times this request was rate-limited already
+ * @returns {number | null} milliseconds
+ */
+function rateLimitWait(response, detail, limited) {
+  if (response.status !== 403 && response.status !== 429) return null;
+  const retryAfter = Number(response.headers.get('retry-after'));
+  if (retryAfter > 0) return retryAfter * 1000;
+  if (response.headers.get('x-ratelimit-remaining') === '0') {
+    const reset = Number(response.headers.get('x-ratelimit-reset')) * 1000;
+    return reset ? Math.max(reset - Date.now(), 1000) : null;
+  }
+  if (/rate limit/i.test(detail?.message || '')) return 60000 * (limited + 1);
+  return null;
 }
 
 /**

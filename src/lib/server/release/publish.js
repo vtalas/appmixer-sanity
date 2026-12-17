@@ -21,10 +21,12 @@
  * "Rebase and merge", which keeps one commit per connector.
  */
 
+import { createHash } from 'node:crypto';
 import { getGitHubConfig } from '$lib/api/github.js';
 import {
   CONNECTORS_ROOT,
   diffPaths,
+  fetchTreeFiles,
   githubRequest,
   headInfo,
   loadReleaseState,
@@ -32,7 +34,7 @@ import {
   snapshotInfo
 } from './compare.js';
 
-const BLOB_COPY_CONCURRENCY = 8;
+const BLOB_READ_CONCURRENCY = 8;
 const NO_CHANGES = { added: [], modified: [], removed: [] };
 const PR_TITLE = '[RELEASE]';
 
@@ -45,6 +47,14 @@ export class ReleaseError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+/**
+ * The id git gives this content as a blob
+ * @param {Buffer} bytes
+ */
+function gitBlobSha(bytes) {
+  return createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 }
 
 const relative = (paths) => paths.map((path) => path.slice(CONNECTORS_ROOT.length));
@@ -240,24 +250,45 @@ export async function releaseConnectors(userId, items, { dryRun = false } = {}) 
   // (unchanged icon, a file moved between components) needs no upload, and the
   // copy must come back with the same sha. A fork shares its parent's objects,
   // so the base tree itself needs no copying.
+  //
+  // Every POST counts against GitHub's secondary rate limit for content
+  // creation (~80 a minute), and one blob per file made a release of a few
+  // new connectors fail with 403. Text files therefore go inline into the tree
+  // of the commit that first writes them — one request per commit — when their
+  // UTF-8 form has exactly the same bytes (checked by the blob sha). Only the
+  // rest (icons, binaries) is uploaded as blobs, one at a time.
   const known = new Set([...base.files.values()].map((file) => file.sha));
   const missing = [
     ...new Set(steps.flatMap((step) => step.writes.map((path) => source.files.get(path).sha)))
   ].filter((sha) => !known.has(sha));
-  await mapLimit(missing, BLOB_COPY_CONCURRENCY, async (sha) => {
+  /** @type {Map<string, string>} */
+  const inline = new Map();
+  /** @type {Array<{sha: string, content: string}>} */
+  const binary = [];
+  await mapLimit(missing, BLOB_READ_CONCURRENCY, async (sha) => {
     const blob = await githubRequest(
       token,
       'GET',
       `/repos/${source.repo.fullName}/git/blobs/${sha}`
     );
+    const content = blob.content.replace(/\n/g, '');
+    const bytes = Buffer.from(content, 'base64');
+    if (gitBlobSha(bytes) !== sha) {
+      throw new Error(`Blob ${sha} of ${source.repo.fullName} was read with other content`);
+    }
+    const text = bytes.toString('utf8');
+    if (gitBlobSha(Buffer.from(text, 'utf8')) === sha) inline.set(sha, text);
+    else binary.push({ sha, content });
+  });
+  for (const { sha, content } of binary) {
     const created = await githubRequest(token, 'POST', `${headApi}/git/blobs`, {
-      content: blob.content.replace(/\n/g, ''),
+      content,
       encoding: 'base64'
     });
     if (created.sha !== sha) {
       throw new Error(`Blob ${sha} was copied as ${created.sha}`);
     }
-  });
+  }
 
   let parent = base.commitSha;
   let treeSha = base.treeSha;
@@ -266,7 +297,10 @@ export async function releaseConnectors(userId, items, { dryRun = false } = {}) 
     const entries = [
       ...step.writes.map((path) => {
         const file = source.files.get(path);
-        return { path, mode: file.mode, type: 'blob', sha: file.sha };
+        const content = inline.get(file.sha);
+        return content === undefined
+          ? { path, mode: file.mode, type: 'blob', sha: file.sha }
+          : { path, mode: file.mode, type: 'blob', content };
       }),
       ...step.deletes.map((path) => ({
         path,
@@ -279,6 +313,8 @@ export async function releaseConnectors(userId, items, { dryRun = false } = {}) 
       base_tree: treeSha,
       tree: entries
     });
+    // The blobs exist now; later commits refer to them by sha
+    for (const path of step.writes) inline.delete(source.files.get(path).sha);
     const commit = await githubRequest(token, 'POST', `${headApi}/git/commits`, {
       message: step.connector.message,
       tree: tree.sha,
@@ -287,6 +323,20 @@ export async function releaseConnectors(userId, items, { dryRun = false } = {}) 
     parent = commit.sha;
     treeSha = tree.sha;
     commits.push({ ...summarize(step), sha: commit.sha, url: commit.html_url });
+  }
+
+  // The last tree must hold exactly the planned files — an inlined file that
+  // came out different would otherwise ship unnoticed
+  const built = await fetchTreeFiles(token, head.fullName, treeSha);
+  const wrong = [...working].filter(([path, file]) => built.get(path)?.sha !== file.sha);
+  const extra = [...built.keys()].filter((path) => !working.has(path));
+  if (wrong.length + extra.length > 0) {
+    throw new ReleaseError(
+      `The release commits don't match ${source.repo.branch} (` +
+        [...wrong.map(([path]) => path), ...extra].slice(0, 3).join(', ') +
+        ') — nothing was published',
+      500
+    );
   }
 
   // Move the head branch once: fast-forward onto the open PR, else reset it
