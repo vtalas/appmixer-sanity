@@ -248,11 +248,16 @@ function outPortNames(baseUrl, token, type) {
  * components it went through.
  * @param {string} userId - caller's email, or '' for the env configuration
  * @param {string} flowId
- * @param {{ errorsOnly?: boolean, before?: string }} [options] - `before` is the `next` of
- *   the page above: only runs that started earlier are returned
+ * @param {{ errorsOnly?: boolean, before?: string, from?: string, to?: string }} [options] -
+ *   `before` is the `next` of the page above: only runs that started earlier are returned;
+ *   `from` and `to` keep to the runs that started between them
  * @returns {Promise<{ runs: any[], next: string | null }>}
  */
-export async function listFlowRuns(userId, flowId, { errorsOnly = false, before = '' } = {}) {
+export async function listFlowRuns(
+  userId,
+  flowId,
+  { errorsOnly = false, before = '', from = '', to = '' } = {}
+) {
   const { baseUrl, token } = await getAppmixerSession(userId);
   /** @param {string} query @param {number} size */
   const search = async (query, size) => {
@@ -285,10 +290,12 @@ export async function listFlowRuns(userId, flowId, { errorsOnly = false, before 
         ...(triggers.length ? [`(portType:out AND componentId:${anyOf(triggers)})`] : []),
         '(NOT _exists_:correlationId)'
       ].join(' OR ');
-  const heads = await search(
-    before ? `(${starts}) AND gridTimestamp:{* TO "${before}"}` : starts,
-    HEAD_ENTRIES
-  );
+  const within = [
+    ...(before ? [`gridTimestamp:{* TO "${before}"}`] : []),
+    ...(from ? [`gridTimestamp:["${from}" TO *]`] : []),
+    ...(to ? [`gridTimestamp:[* TO "${to}"]`] : [])
+  ];
+  const heads = await search([`(${starts})`, ...within].join(' AND '), HEAD_ENTRIES);
   const found = groupRuns(heads).reverse();
   const page = found.slice(0, RUNS_PAGE);
   const more = found.length > RUNS_PAGE || heads.length === HEAD_ENTRIES;
@@ -973,6 +980,26 @@ export async function collectWatchedFlows(userId) {
     })
   );
   return { instanceUrl: baseUrl, flows, elsewhere: all.length - here.length };
+}
+
+/**
+ * One flow for its log page (`/ops/flow/<id>`): what it is and where its designer is. With
+ * `unreachable` when the viewer's Appmixer account cannot read it.
+ * @param {string} userId - caller's email
+ * @param {string} flowId
+ */
+export async function flowInfo(userId, flowId) {
+  const { baseUrl, uiUrl, token } = await getAppmixerSession(userId);
+  const flow = await appmixerGet(baseUrl, token, `/flows/${flowId}`, {
+    projection: 'flowId,name,stage'
+  }).catch((err) => ({ error: message(err) }));
+  return {
+    instanceUrl: baseUrl,
+    designer: `${uiUrl}/designer/${flowId}`,
+    name: flow?.name || '',
+    stage: flow?.stage || null,
+    unreachable: flow?.error ? unreachable(flow.error) : null
+  };
 }
 
 /** @param {string} error - "/flows/<id>: HTTP 404" */
