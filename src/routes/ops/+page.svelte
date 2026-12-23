@@ -4,19 +4,12 @@
   import { invalidateAll } from '$app/navigation';
   import { page } from '$app/state';
   import { onMount, tick, untrack } from 'svelte';
-  import {
-    Check,
-    ChevronDown,
-    ChevronRight,
-    Copy,
-    ExternalLink,
-    Maximize2,
-    Minimize2,
-    RefreshCw,
-    RotateCcw,
-    ScrollText,
-    X
-  } from 'lucide-svelte';
+  import { Check, ExternalLink, RefreshCw, ScrollText, X } from 'lucide-svelte';
+
+  import BlockTools from '$lib/components/ops/BlockTools.svelte';
+  import Chevron from '$lib/components/ops/Chevron.svelte';
+  import RunStep from '$lib/components/ops/RunStep.svelte';
+  import { duration } from '$lib/components/ops/run-tree.js';
 
   let { data } = $props();
 
@@ -267,27 +260,15 @@
   let traces = $state({});
   /** @type {Record<string, boolean>} */
   let openTraceSteps = $state({});
-  /** What is expanded in the run trees of the traces, as `panel` of the step snippet */
-  let tracePanel = $state({ open: /** @type {Record<string, boolean>} */ ({}) });
+  /** What is expanded in the run trees of the traces, by path */
+  /** @type {Record<string, boolean>} */
+  let traceOpen = $state({});
   // Every step of a run's agent turn in full, from /api/ops/agent-steps; null steps = the host
   // keeps no detail file for the run, so only the titles from the status show
   /** @type {Record<string, { loading: boolean, error: string | null, steps: any[] | null }>} */
   let agentSteps = $state({});
   /** @type {Record<string, boolean>} */
   let openAgentSteps = $state({});
-  /** Text blocks just copied, by key: the copy icon turns into a check for a moment */
-  /** @type {Record<string, boolean>} */
-  let copied = $state({});
-  /** @param {string} key @param {string} text */
-  async function copyText(key, text) {
-    try {
-      await navigator.clipboard.writeText(text);
-      copied[key] = true;
-      setTimeout(() => delete copied[key], 1500);
-    } catch {
-      /* the browser refused the clipboard */
-    }
-  }
   /** Text blocks shown whole after a double click, by key */
   /** @type {Record<string, boolean>} */
   let wholeText = $state({});
@@ -389,130 +370,6 @@
       loadLogs(flowId, errorsOnly);
     }
   }
-
-  /** The bar that ties an input to what came of it, by how the message ended */
-  const messageBar = /** @type {Record<string, string>} */ ({
-    ok: 'border-l-green-500/70',
-    retried: 'border-l-amber-500/80',
-    error: 'border-l-red-500/80',
-    none: 'border-l-border'
-  });
-
-  /** @type {Record<string, string>} */
-  const severityClass = {
-    error: 'bg-red-50 text-red-700 border-red-200',
-    warn: 'bg-amber-50 text-amber-800 border-amber-200',
-    info: 'bg-muted text-muted-foreground border-border'
-  };
-
-  /** @type {Record<string, string>} */
-  const statusClass = {
-    ok: 'bg-green-50 text-green-700 border-green-200',
-    error: severityClass.error,
-    retried: severityClass.warn,
-    info: severityClass.info
-  };
-
-  /**
-   * When a run started, the way one would say it: "Today 14:40" with "10 minutes ago" while
-   * it is less than an hour old, "Yesterday 14:40", then "3 days ago" with the date.
-   * @param {string} value
-   */
-  function when(value) {
-    const date = new Date(value);
-    /** @param {Date} d */
-    const midnight = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-    const days = Math.round((midnight(new Date()) - midnight(date)) / 86400000);
-    const time = date.toLocaleTimeString([], {
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23'
-    });
-    if (days > 1) {
-      return { day: `${days} days ago`, more: `${date.toLocaleDateString()} ${time}` };
-    }
-    const minutes = Math.floor((Date.now() - date.getTime()) / 60000);
-    return {
-      day: `${days === 1 ? 'Yesterday' : 'Today'} ${time}`,
-      more:
-        minutes >= 60
-          ? ''
-          : minutes < 1
-            ? 'just now'
-            : `${minutes} minute${minutes === 1 ? '' : 's'} ago`
-    };
-  }
-
-  /** @param {number} ms */
-  function duration(ms) {
-    if (ms < 1000) return `${ms} ms`;
-    if (ms < 60000) return `${(ms / 1000).toFixed(1)} s`;
-    return `${Math.floor(ms / 60000)} min ${Math.round((ms % 60000) / 1000)} s`;
-  }
-
-  /**
-   * The components a component's output went to, whichever port they hang on.
-   * @param {any} node
-   * @returns {any[]}
-   */
-  const below = (node) => [
-    ...(node.ports || []).flatMap((/** @type {any} */ port) => port.children),
-    ...node.children
-  ];
-
-  /**
-   * What a component of a run has to say for itself on its row.
-   * @param {any} node
-   */
-  function outcome(node) {
-    if (node.error) return node.error;
-    if (node.retries) {
-      return `succeeded after ${node.retries} failed attempt${node.retries === 1 ? '' : 's'}`;
-    }
-    const output = node.entries.findLast((/** @type {any} */ e) => e.direction === 'out');
-    return output && output.summary !== '{}' ? output.summary : '';
-  }
-
-  /**
-   * A component's type without the vendor prefix: its connector, module and component, e.g.
-   * `github.project.StatusChanged`.
-   * @param {string | null | undefined} type
-   */
-  const componentType = (type) => (type ? type.replace(/^appmixer\./, '') : '');
-
-  /**
-   * An entry's detail cut into tokens to colour, when it is JSON; anything else stays one
-   * plain token.
-   * @param {string} text
-   * @returns {Array<{ text: string, kind: string }>}
-   */
-  function jsonTokens(text) {
-    if (!/^\s*[[{]/.test(text)) return [{ text, kind: '' }];
-    /** @type {Array<{ text: string, kind: string }>} */
-    const tokens = [];
-    const pattern =
-      /("(?:[^"\\\n]|\\.)*")(\s*:)?|(?<=(?::|^\s*|\[)\s?)(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?=,?$)/gm;
-    let last = 0;
-    for (const match of text.matchAll(pattern)) {
-      const at = match.index ?? 0;
-      if (at > last) tokens.push({ text: text.slice(last, at), kind: '' });
-      if (match[2]) {
-        tokens.push({ text: match[1], kind: 'key' }, { text: match[2], kind: '' });
-      } else {
-        tokens.push({ text: match[0], kind: match[1] ? 'string' : 'literal' });
-      }
-      last = at + match[0].length;
-    }
-    if (last < text.length) tokens.push({ text: text.slice(last), kind: '' });
-    return tokens;
-  }
-
-  /** @type {Record<string, string>} */
-  const tokenClass = {
-    key: 'text-sky-800',
-    string: 'text-emerald-800',
-    literal: 'text-amber-700'
-  };
 
   // Watched flows: any flow added by its id or designer URL, kept in the viewer's settings
   let watchInput = $state('');
@@ -807,7 +664,14 @@
               class="px-3 py-0.5 {withinWindow(run.at) ? '' : 'opacity-50'}"
               title={withinWindow(run.at) ? '' : `before the last ${errorWindow.label}`}
             >
-              {@render step(panel, run.id, run.root, run, true)}
+              <RunStep
+                open={panel.open}
+                toggle={(key, value) => (panel.open[key] = value)}
+                path={run.id}
+                node={run.root}
+                {run}
+                alone
+              />
             </div>
           {/each}
           {#if panel.next}
@@ -824,36 +688,6 @@
       {/if}
     </div>
   {/if}
-{/snippet}
-
-<!-- The icons in the top right corner of a text block: show it whole (or cut it again), copy it -->
-{#snippet blockTools(/** @type {string} */ key, /** @type {string} */ text)}
-  <div
-    class="absolute top-1 right-1 flex gap-0.5 opacity-60 group-hover:opacity-100 transition-opacity"
-  >
-    <button
-      type="button"
-      class="p-1 rounded border bg-background text-muted-foreground hover:text-foreground"
-      title={wholeText[key]
-        ? 'Shorten (or double-click the text)'
-        : 'Show all (or double-click the text)'}
-      aria-label={wholeText[key] ? 'Shorten' : 'Show all'}
-      onclick={() => (wholeText[key] = !wholeText[key])}
-    >
-      {#if wholeText[key]}<Minimize2 size={12} />{:else}<Maximize2 size={12} />{/if}
-    </button>
-    <button
-      type="button"
-      class="p-1 rounded border bg-background {copied[key]
-        ? 'text-green-600'
-        : 'text-muted-foreground hover:text-foreground'}"
-      title={copied[key] ? 'Copied' : 'Copy'}
-      aria-label="Copy"
-      onclick={() => copyText(key, text)}
-    >
-      {#if copied[key]}<Check size={12} />{:else}<Copy size={12} />{/if}
-    </button>
-  </div>
 {/snippet}
 
 <!-- A block of text cut to a few lines; the icon in its corner or a double click (or double tap)
@@ -873,7 +707,7 @@
       ]
         ? ''
         : `${height} overflow-auto`}">{text}</pre>
-    {@render blockTools(key, text)}
+    <BlockTools {text} bind:whole={wholeText[key]} />
   </div>
 {/snippet}
 
@@ -888,7 +722,7 @@
       class="w-full flex items-center gap-2 py-0.5 text-left"
       onclick={() => (openAgentSteps[key] = !openAgentSteps[key])}
     >
-      {@render chevron(!!openAgentSteps[key])}
+      <Chevron open={!!openAgentSteps[key]} />
       <span class="text-muted-foreground w-6 text-right shrink-0">{i + 1}.</span>
       {#if s.error}
         <X size={14} strokeWidth={3} class="shrink-0 text-red-600" aria-label="error" />
@@ -945,259 +779,6 @@
       </div>
     {/if}
   </li>
-{/snippet}
-
-{#snippet chevron(/** @type {boolean} */ open)}
-  {#if open}
-    <ChevronDown size={12} class="shrink-0" />
-  {:else}
-    <ChevronRight size={12} class="shrink-0" />
-  {/if}
-{/snippet}
-
-<!-- One component of a run on its row. The trigger is the run's own row and carries `run`.
-     A component that set off exactly one other is followed by it on the same level, so a
-     chain reads top to bottom; only a component that set off several opens into branches.
-     That holds only for a component `alone` where it hangs: of several side by side, each
-     opens onto what it set off, so one chain does not run on into the next. -->
-{#snippet step(
-  /** @type {any} */ panel,
-  /** @type {string} */ path,
-  /** @type {any} */ node,
-  /** @type {any} */ run,
-  /** @type {boolean} */ alone
-)}
-  {@const key = `${path}/${node.id}`}
-  {@const dataKey = `${key}:data`}
-  {@const next = below(node)}
-  {@const expandable = run || !alone ? next.length > 0 : next.length > 1}
-  <!-- A run opens on a click; below it, the way to a failure is already open, and so is a
-       chain that would have followed on the same level -->
-  {@const expanded =
-    expandable && (panel.open[key] ?? (!run && (node.failing || next.length === 1)))}
-  {@const status = run ? run.status : node.retries ? 'retried' : node.status}
-  {@const text = run ? run.summary : outcome(node)}
-  <div>
-    <div class="flex items-center gap-2 py-1">
-      <button
-        type="button"
-        class="flex-1 min-w-0 flex items-center gap-2 text-left"
-        onclick={() =>
-          expandable ? (panel.open[key] = !expanded) : (panel.open[dataKey] = !panel.open[dataKey])}
-      >
-        {@render chevron(expandable ? expanded : !!panel.open[dataKey])}
-        {#if run}
-          {@const started = when(run.at)}
-          <span
-            class="text-muted-foreground whitespace-nowrap"
-            title={new Date(run.at).toLocaleString()}
-          >
-            <span class="text-foreground">{started.day}</span>{started.more
-              ? ` · ${started.more}`
-              : ''}
-          </span>
-        {/if}
-        <!-- The outcome as an icon: a green check, a red cross, amber for a retry that went through -->
-        {#if status === 'ok'}
-          <Check size={14} strokeWidth={3} class="shrink-0 text-green-600" aria-label="ok" />
-        {:else if status === 'error'}
-          <X size={14} strokeWidth={3} class="shrink-0 text-red-600" aria-label="error" />
-        {:else if status === 'retried'}
-          <RotateCcw
-            size={13}
-            strokeWidth={2.5}
-            class="shrink-0 text-amber-600"
-            aria-label="retried"
-          />
-        {:else}
-          <span class="px-1.5 rounded border whitespace-nowrap {statusClass[status]}">{status}</span
-          >
-        {/if}
-        <span
-          class="font-medium whitespace-nowrap px-1.5 rounded border border-border/70"
-          title={node.type}>{node.label}</span
-        >
-        {#if node.type}
-          <code class="text-muted-foreground whitespace-nowrap">{componentType(node.type)}</code>
-        {/if}
-        {#if run || !expanded || next.length === 1}
-          <!-- Which way it went, where the branches themselves are not on show -->
-          {#each (node.ports || []).filter((/** @type {any} */ p) => p.fired) as port (port.name)}
-            <code class="px-1.5 rounded border bg-background whitespace-nowrap">{port.name}</code>
-          {/each}
-        {/if}
-        <span
-          class="truncate {status === 'error' ? 'text-red-700' : 'text-muted-foreground'}"
-          title={text}>{text}</span
-        >
-      </button>
-      {#if run && node.id !== 'flow'}
-        <span class="text-muted-foreground whitespace-nowrap">
-          {run.steps}
-          {run.steps === 1 ? 'step' : 'steps'} · {duration(run.durationMs)}
-        </span>
-      {/if}
-      {#if expandable}
-        <button
-          type="button"
-          class="px-1.5 rounded border whitespace-nowrap {panel.open[dataKey]
-            ? 'bg-background text-foreground'
-            : 'text-muted-foreground hover:text-foreground'}"
-          title="What this component received and sent"
-          onclick={() => (panel.open[dataKey] = !panel.open[dataKey])}>data</button
-        >
-      {/if}
-    </div>
-    {#if panel.open[dataKey]}
-      <div class="ml-5 mb-1 border rounded bg-background divide-y">
-        {#if node.messages?.length > 1}
-          <!-- Many messages: each input with what the component sent and logged handling it, tied
-               together by a bar in the colour of how it ended -->
-          {#each node.messages as message (message.id)}
-            <div
-              class="relative ml-1 my-0.5 border-l-2 {messageBar[message.status] ||
-                messageBar.none}"
-              title={message.status === 'error'
-                ? `${message.error}${message.retries > 1 ? ` · ${message.retries} failed attempts` : ''}`
-                : message.retries
-                  ? `succeeded after ${message.retries} failed attempt${message.retries === 1 ? '' : 's'}`
-                  : ''}
-            >
-              {#each [message.input, ...message.entries].filter(Boolean) as entry, i (entry.id)}
-                {@render entryRow(panel, key, entry, message.input ? i > 0 : false)}
-              {/each}
-            </div>
-          {/each}
-        {:else}
-          {#each node.entries as entry (entry.id)}
-            {@render entryRow(panel, key, entry)}
-          {/each}
-        {/if}
-      </div>
-    {/if}
-    {#if expanded}
-      <div class="ml-[5px] pl-4 border-l">
-        {#if next.length === 1}
-          {@render step(panel, key, next[0], null, true)}
-        {:else}
-          {@render branches(panel, key, node)}
-        {/if}
-      </div>
-    {/if}
-  </div>
-  {#if !run && alone && next.length === 1}
-    {@render step(panel, key, next[0], null, true)}
-  {/if}
-{/snippet}
-
-{#snippet entryRow(
-  /** @type {any} */ panel,
-  /** @type {string} */ key,
-  /** @type {any} */ entry,
-  /** @type {boolean} */ linked = false
-)}
-  {@const entryKey = `${key}#${entry.id}`}
-  <div class="px-2 py-1">
-    <button
-      type="button"
-      class="w-full flex items-center gap-2 text-left"
-      onclick={() => (panel.open[entryKey] = !panel.open[entryKey])}
-    >
-      {#if linked}
-        <!-- What came of the input on the row above -->
-        <span class="text-muted-foreground/70 -mr-1" aria-hidden="true">↳</span>
-      {/if}
-      {@render chevron(!!panel.open[entryKey])}
-      <span class="text-muted-foreground whitespace-nowrap" title={entry.at}
-        >{new Date(entry.at).toLocaleTimeString([], { hourCycle: 'h23' })}</span
-      >
-      {#if entry.severity !== 'info'}
-        <span class="px-1.5 rounded border {severityClass[entry.severity] || severityClass.info}"
-          >{entry.severity}</span
-        >
-      {/if}
-      <!-- What the entry is: a message the component received (input), one it sent from
-           a port (output), or a line it logged itself (context.log), shown quieter -->
-      {#if entry.port}
-        <span
-          class="px-1.5 rounded border whitespace-nowrap {entry.direction === 'in'
-            ? 'bg-sky-50 text-sky-700 border-sky-200'
-            : 'bg-emerald-50 text-emerald-700 border-emerald-200'}"
-          >{entry.direction === 'in' ? 'input' : 'output'}
-          <code>{entry.port}</code></span
-        >
-      {:else if entry.severity === 'info'}
-        <span class="px-1.5 rounded border border-dashed whitespace-nowrap text-muted-foreground/70"
-          >log</span
-        >
-      {/if}
-      <span
-        class="truncate {entry.severity === 'error'
-          ? 'text-red-700'
-          : entry.port
-            ? 'text-muted-foreground'
-            : 'text-muted-foreground/60 italic'}">{entry.summary}</span
-      >
-    </button>
-    {#if panel.open[entryKey]}
-      <div class="relative group mt-1 ml-5">
-        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-        <pre
-          title={wholeText[entryKey] ? 'Double-click to shorten' : 'Double-click to show all'}
-          ondblclick={() => (wholeText[entryKey] = !wholeText[entryKey])}
-          class="p-2 pr-16 bg-muted/30 border rounded text-[11px] whitespace-pre-wrap break-all {wholeText[
-            entryKey
-          ]
-            ? ''
-            : 'max-h-80 overflow-auto'}">{#each jsonTokens(entry.detail) as token}{#if token.kind}<span
-                class={tokenClass[token.kind]}>{token.text}</span
-              >{:else}{token.text}{/if}{/each}</pre>
-        {@render blockTools(entryKey, entry.detail)}
-      </div>
-    {/if}
-  </div>
-{/snippet}
-
-<!-- The out ports of a component that set off several others, each with what hangs on it -->
-{#snippet branches(/** @type {any} */ panel, /** @type {string} */ key, /** @type {any} */ node)}
-  {#each node.ports || [] as port (port.name)}
-    {@const portKey = `${key}>${port.name}`}
-    {@const portOpen = port.children.length > 0 && (panel.open[portKey] ?? true)}
-    <div>
-      <button
-        type="button"
-        class="flex items-center gap-2 py-1 text-left"
-        disabled={!port.children.length}
-        onclick={() => (panel.open[portKey] = !portOpen)}
-      >
-        {#if port.children.length}
-          {@render chevron(portOpen)}
-        {:else}
-          <span class="w-3 shrink-0"></span>
-        {/if}
-        <code class="px-1.5 rounded border {port.fired ? 'bg-background' : 'text-muted-foreground'}"
-          >{port.name}</code
-        >
-        <span class="text-muted-foreground">
-          {#if port.children.length}
-            {port.children.length} {port.children.length === 1 ? 'item' : 'items'}
-          {:else}
-            {port.fired ? 'nothing connected' : 'nothing'}
-          {/if}
-        </span>
-      </button>
-      {#if portOpen}
-        <div class="ml-[5px] pl-4 border-l">
-          {#each port.children as child (child.id)}
-            {@render step(panel, portKey, child, null, port.children.length === 1)}
-          {/each}
-        </div>
-      {/if}
-    </div>
-  {/each}
-  {#each node.children as child (child.id)}
-    {@render step(panel, key, child, null, node.children.length === 1)}
-  {/each}
 {/snippet}
 
 <div class="space-y-8">
@@ -1326,7 +907,7 @@
               class="flex flex-wrap items-center gap-3 w-full text-left px-3 py-2 hover:bg-muted/30"
               onclick={() => (openCards[card.key] = !cardOpen)}
             >
-              {@render chevron(cardOpen)}
+              <Chevron open={cardOpen} />
               <span
                 class="px-2 py-0.5 rounded border whitespace-nowrap {card.running
                   ? 'bg-sky-50 text-sky-800 border-sky-300 animate-pulse'
@@ -1429,7 +1010,7 @@
                           if (opening) loadTrace(run.dir);
                         }}
                       >
-                        {@render chevron(!!open)}
+                        <Chevron open={!!open} />
                         <span
                           class="px-2 py-0.5 rounded border {run.result === 'passed'
                             ? 'bg-green-50 text-green-700 border-green-200'
@@ -1568,13 +1149,14 @@
                                     <!-- The run as the integration panels draw it: open it for every
                                component and what it received and sent -->
                                     <li class="ml-40 border rounded bg-background px-2">
-                                      {@render step(
-                                        tracePanel,
-                                        key,
-                                        event.run.root,
-                                        event.run,
-                                        true
-                                      )}
+                                      <RunStep
+                                        open={traceOpen}
+                                        toggle={(k, value) => (traceOpen[k] = value)}
+                                        path={key}
+                                        node={event.run.root}
+                                        run={event.run}
+                                        alone
+                                      />
                                     </li>
                                   {:else if openTraceSteps[key]}
                                     <li class="pl-40">
@@ -1814,7 +1396,7 @@
               aria-expanded={!!researchOpen[`${batch.id}:${c.rank}`]}
               onclick={() => (researchOpen[`${batch.id}:${c.rank}`] = !researchOpen[`${batch.id}:${c.rank}`])}
             >
-              {@render chevron(!!researchOpen[`${batch.id}:${c.rank}`])}
+              <Chevron open={!!researchOpen[`${batch.id}:${c.rank}`]} />
             </button>
             <span class="w-5 text-right text-xs tabular-nums text-muted-foreground">{c.rank}</span
             >
@@ -1918,7 +1500,7 @@
                   aria-expanded={!!researchWeekOpen[week.id]}
                   onclick={() => (researchWeekOpen[week.id] = !researchWeekOpen[week.id])}
                 >
-                  <span class="text-muted-foreground">{@render chevron(!!researchWeekOpen[week.id])}</span>
+                  <span class="text-muted-foreground"><Chevron open={!!researchWeekOpen[week.id]} /></span>
                   <span class="font-medium tabular-nums">{week.id}</span>
                   <span>
                     {week.filed} of {research.size} issues<span class="text-muted-foreground"
@@ -2100,7 +1682,7 @@
           aria-expanded={completenessUnmatched}
           onclick={() => (completenessUnmatched = !completenessUnmatched)}
         >
-          {@render chevron(completenessUnmatched)}
+          <Chevron open={completenessUnmatched} />
           {completeness.unmatched.length} connectors are never compared: no counterpart at Pipedream,
           Activepieces, n8n or Prismatic
         </button>
