@@ -1,11 +1,8 @@
 /**
  * Operations overview (`/ops`): every moving part of the connector CI in one place.
  *
- * - Appmixer: the integration templates in the `appmixer-sanity-hub` category (the GitHub
- *   responders, PR labels, PR hygiene) with their instances, revision drift and errors.
+ * - Automations: our own Appmixer flows, found by their custom field (`ops/automations.js`).
  * - GitHub Actions: the latest runs of every workflow of the connectors repo.
- * - Watched flows: any flow the viewer added by its id (`ops_watched_flows` user setting), shown
- *   with the same errors, activity and run tree as an integration instance.
  * - OpenClaw: the agent gateway on hetzner-appmixer-agents, through the status JSON the host
  *   publishes (`OPENCLAW_STATUS_URL` + `OPENCLAW_STATUS_TOKEN`).
  *
@@ -14,26 +11,19 @@
  */
 
 import { env } from '$env/dynamic/private';
-import {
-  getAppmixerConfig,
-  getAppmixerSession,
-  findCategoryByName,
-  listCategoryTemplates
-} from '$lib/api/appmixer.js';
 import { getGitHubConfig } from '$lib/api/github.js';
-import { getUserSetting, setUserSetting, SETTING_KEYS } from '$lib/db/settings.js';
+import {
+  appmixerGet,
+  firstLine,
+  getFlowSession,
+  getOpsSession,
+  redact,
+  settle
+} from './ops/appmixer.js';
+import { collectAutomations } from './ops/automations.js';
 
-export const HUB_CATEGORY = 'appmixer-sanity-hub';
-const ERROR_WINDOW_DAYS = 7;
-/** The shorter windows /ops counts errors in, besides ERROR_WINDOW_DAYS. */
-const ERROR_WINDOWS = ['1h', '24h', '3d'];
-/** Errors per day, as the log search computed them by default before engine 6.6 */
-const DAILY_HISTOGRAM = {
-  field: 'gridTimestamp',
-  calendar_interval: '1d',
-  time_zone: 'UTC',
-  min_doc_count: 0
-};
+/** Runs of a workflow count as recent for this long */
+const RECENT_DAYS = 7;
 const INACTIVE_DAYS = 30;
 // Run tree of an instance: runs per page, the entries read to find a page and to read its
 // runs in full, and how much of one entry is sent
@@ -43,173 +33,6 @@ const RUN_ENTRIES = 1000;
 const DETAIL_LIMIT = 20000;
 /** Node of the entries that belong to no component: the flow was started or stopped. */
 const FLOW_NODE = 'flow';
-
-/** @param {unknown} err */
-const message = (err) => (err instanceof Error ? err.message : String(err));
-
-// The engine serves at most 4 log searches of one user at a time and answers the fifth with
-// 429 "max connections reached: 4". /ops keeps to 3, so a run tree opened meanwhile still gets
-// through, and waits a little and asks again when another client took the slots.
-const LOG_SEARCHES = 3;
-const LOG_RETRY_MS = [500, 1500, 3000];
-let logSearches = 0;
-/** @type {(() => void)[]} */
-const logQueue = [];
-
-/**
- * Runs a log search once fewer than LOG_SEARCHES are under way.
- * @template T
- * @param {() => Promise<T>} search
- * @returns {Promise<T>}
- */
-async function inLogSlot(search) {
-  if (logSearches >= LOG_SEARCHES)
-    await new Promise((resolve) => logQueue.push(() => resolve(undefined)));
-  logSearches += 1;
-  try {
-    return await search();
-  } finally {
-    logSearches -= 1;
-    logQueue.shift()?.();
-  }
-}
-
-/**
- * @param {string} baseUrl
- * @param {string} token
- * @param {string} path
- * @param {Record<string, string | string[]>} [params]
- * @param {object} [body]
- */
-async function appmixerGet(baseUrl, token, path, params = {}, body = undefined) {
-  if (path !== '/logs') return appmixerFetch(baseUrl, token, path, params, body);
-  return inLogSlot(async () => {
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        return await appmixerFetch(baseUrl, token, path, params, body);
-      } catch (err) {
-        if (!/HTTP 429$/.test(message(err)) || attempt >= LOG_RETRY_MS.length) throw err;
-        await new Promise((resolve) => setTimeout(resolve, LOG_RETRY_MS[attempt]));
-      }
-    }
-  });
-}
-
-/**
- * @param {string} baseUrl
- * @param {string} token
- * @param {string} path
- * @param {Record<string, string | string[]>} params
- * @param {object} [body]
- */
-async function appmixerFetch(baseUrl, token, path, params, body) {
-  const search = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) {
-    for (const v of Array.isArray(value) ? value : [value]) search.append(key, v);
-  }
-  const response = await fetch(`${baseUrl}${path}?${search}`, {
-    // A body makes it a POST: the log search takes its aggregations only that way
-    ...(body
-      ? {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(body)
-        }
-      : { headers: { Authorization: `Bearer ${token}` } })
-  });
-  if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
-  return response.json();
-}
-
-/**
- * Error count per day for the last ERROR_WINDOW_DAYS, the counts within the shorter windows
- * /ops lets you pick (`byWindow`) and the newest error of one flow, all from one search: the
- * daily histogram and a date range per shorter window are aggregations next to the hit.
- * Engine 6.6 adds no histogram to a GET any more: it is asked for in the body of a POST, and
- * comes back under `aggregations`.
- * @param {string} baseUrl
- * @param {string} token
- * @param {string} flowId
- */
-async function flowErrors(baseUrl, token, flowId) {
-  const data = await appmixerGet(
-    baseUrl,
-    token,
-    '/logs',
-    {
-      flowId,
-      query: `severity:error AND gridTimestamp:>now-${ERROR_WINDOW_DAYS}d`,
-      sort: 'gridTimestamp:desc',
-      size: '1'
-    },
-    {
-      aggs: {
-        by_interval: { date_histogram: DAILY_HISTOGRAM },
-        windows: {
-          date_range: {
-            field: 'gridTimestamp',
-            ranges: ERROR_WINDOWS.map((window) => ({ key: window, from: `now-${window}` }))
-          }
-        }
-      }
-    }
-  );
-  /** @param {any} data @returns {any[]} */
-  const histogram = (data) => data.buckets || data.aggregations?.by_interval?.buckets || [];
-  /** @param {any} data */
-  const count = (data) =>
-    histogram(data).reduce(
-      (/** @type {number} */ sum, /** @type {any} */ b) => sum + (b.doc_count || 0),
-      0
-    );
-  /** @type {any[]} */
-  const ranges = data.aggregations?.windows?.buckets || [];
-  const buckets = histogram(data).map((/** @type {any} */ b) => ({
-    day: String(b.key_as_string || '').slice(0, 10),
-    count: b.doc_count || 0
-  }));
-  const last = (data.hits || [])[0];
-  const total = count(data);
-  return {
-    total,
-    byWindow: {
-      ...Object.fromEntries(
-        ERROR_WINDOWS.map((window) => [
-          window,
-          ranges.find((/** @type {any} */ r) => r.key === window)?.doc_count || 0
-        ])
-      ),
-      [`${ERROR_WINDOW_DAYS}d`]: total
-    },
-    buckets,
-    last: last
-      ? {
-          at: last.gridTimestamp,
-          // Flow-level errors (start, stop) carry no component.
-          component:
-            String(last.componentType || '')
-              .split('.')
-              .pop() || 'flow',
-          message: firstLine(last.err) || String(last.msg || '')
-        }
-      : null
-  };
-}
-
-/**
- * Newest log entry of a flow — when it last did anything.
- * @param {string} baseUrl
- * @param {string} token
- * @param {string} flowId
- */
-async function lastActivity(baseUrl, token, flowId) {
-  const data = await appmixerGet(baseUrl, token, '/logs', {
-    flowId,
-    sort: 'gridTimestamp:desc',
-    size: '1'
-  });
-  return (data.hits || [])[0]?.gridTimestamp || null;
-}
 
 /** Out port names per component type, kept for the life of the server process. */
 const outPortCache = new Map();
@@ -258,7 +81,7 @@ export async function listFlowRuns(
   flowId,
   { errorsOnly = false, before = '', from = '', to = '' } = {}
 ) {
-  const { baseUrl, token } = await getAppmixerSession(userId);
+  const { baseUrl, token } = await getFlowSession(userId, flowId);
   /** @param {string} query @param {number} size */
   const search = async (query, size) => {
     const data = await appmixerGet(baseUrl, token, '/logs', {
@@ -601,22 +424,6 @@ function messageGroups(entries) {
   });
 }
 
-/**
- * Masks credentials in log text. Appmixer logs messages verbatim, so an HTTP component's
- * input carries its Authorization header (the OpenClaw hook token, for one). Keys may sit
- * in escaped JSON strings nested in the payload, hence the optional backslashes.
- * @param {string} text
- */
-function redact(text) {
-  return text
-    .replace(/(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 ***')
-    .replace(
-      /(\\*"[\w-]*(?:authorization|token|secret|password|passwd|api[-_]?key|cookie)[\w-]*\\*"\s*:\s*\\*")[^"\\]+/gi,
-      '$1***'
-    )
-    .replace(/([?&](?:access_token|token|api_?key|key|secret|signature)=)[^&\s"\\]+/gi, '$1***');
-}
-
 /** One-line preview of a log message, which is usually a JSON string. */
 function summarize(/** @type {unknown} */ msg) {
   const text = typeof msg === 'string' ? msg : JSON.stringify(msg ?? '');
@@ -816,263 +623,6 @@ function errorLine(/** @type {unknown} */ err) {
   }
 }
 
-/** First line of an error stack stored as a JSON string. */
-/**
- * An error message as text. A GraphQL call fails with a list of errors as its message, each
- * with a message of its own.
- * @param {unknown} message
- * @returns {string}
- */
-function text(message) {
-  if (Array.isArray(message)) return message.map(text).join('; ');
-  if (message && typeof message === 'object') {
-    const { message: inner } = /** @type {any} */ (message);
-    return inner ? text(inner) : JSON.stringify(message);
-  }
-  return String(message);
-}
-
-function firstLine(/** @type {unknown} */ err) {
-  if (!err) return '';
-  try {
-    const parsed = typeof err === 'string' ? JSON.parse(err) : err;
-    return text(parsed.message || parsed.stack || '').split('\n')[0];
-  } catch {
-    return String(err).split('\n')[0];
-  }
-}
-
-/**
- * The HTTP components of a flow and the URLs they post to — what an integration calls outside
- * Appmixer (an OpenClaw hook, for one). Only the fixed part of a URL is kept: no query string.
- * @param {string} baseUrl
- * @param {string} token
- * @param {string} flowId
- * @returns {Promise<Array<{ componentId: string, label: string, url: string }>>}
- */
-async function outgoingWebhooks(baseUrl, token, flowId) {
-  const definition = await appmixerGet(baseUrl, token, `/flows/${flowId}`, { projection: 'flow' });
-  /** @type {Array<{ componentId: string, label: string, url: string }>} */
-  const found = [];
-  for (const [componentId, component] of Object.entries(definition?.flow || {})) {
-    const c = /** @type {any} */ (component);
-    if (!/^appmixer\.utils\.http\./.test(c.type || '')) continue;
-    for (const source of Object.values(c.config?.transform?.in || {})) {
-      for (const port of Object.values(/** @type {any} */ (source) || {})) {
-        const url = String(/** @type {any} */ (port)?.lambda?.url || '').split('?')[0];
-        if (url) found.push({ componentId, label: c.label || c.type.split('.').pop(), url });
-      }
-    }
-  }
-  return found;
-}
-
-/** @param {string} userId - caller's email, or '' for the env configuration */
-export async function collectAppmixer(userId) {
-  const { baseUrl, uiUrl, token } = await getAppmixerSession(userId);
-  const category = await findCategoryByName(userId, HUB_CATEGORY);
-  if (!category) {
-    return { instanceUrl: baseUrl, uiUrl, category: null, templates: [] };
-  }
-  const templates = await listCategoryTemplates(userId, category.id);
-  const instances = templates.length
-    ? await appmixerGet(baseUrl, token, '/flows', {
-        filter: ['type:integration-instance', ...templates.map((t) => `templateId:${t.flowId}`)],
-        projection: 'flowId,name,stage,revision,templateId,started,stopped,mtime,userId',
-        limit: '500'
-      })
-    : [];
-
-  const enriched = await Promise.all(
-    (Array.isArray(instances) ? instances : []).map(async (/** @type {any} */ instance) => {
-      const [errors, active, webhooks] = await Promise.all([
-        flowErrors(baseUrl, token, instance.flowId).catch((err) => ({ error: message(err) })),
-        lastActivity(baseUrl, token, instance.flowId).catch(() => null),
-        outgoingWebhooks(baseUrl, token, instance.flowId).catch(() => [])
-      ]);
-      return { ...instance, errors, lastActivity: active, webhooks };
-    })
-  );
-
-  return {
-    instanceUrl: baseUrl,
-    uiUrl,
-    category,
-    templates: templates.map((template) => {
-      const own = enriched.filter((i) => i.templateId === template.flowId);
-      return {
-        ...template,
-        instances: own.map((i) => ({
-          flowId: i.flowId,
-          stage: i.stage,
-          revision: i.revision ?? null,
-          // An instance keeps the revision it was created from; update-instances does not
-          // apply new components, so a lagging instance must be recreated.
-          outdated:
-            template.revision != null && i.revision != null && i.revision < template.revision,
-          started: i.started || null,
-          lastActivity: i.lastActivity,
-          errors: i.errors,
-          webhooks: i.webhooks,
-          /** OpenClaw hooks this instance posts to, filled in by linkHooksToCallers */
-          hooks: /** @type {string[]} */ ([])
-        }))
-      };
-    })
-  };
-}
-
-// Watched flows: the viewer's own list of flows to follow on /ops, kept per Appmixer instance
-// (a flow id means nothing on another one).
-const FLOW_ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-const MAX_WATCHED = 30;
-
-/**
- * @typedef {{ flowId: string, label: string, baseUrl: string, addedAt: string }} WatchedFlow
- */
-
-/**
- * @param {string} userId
- * @returns {Promise<WatchedFlow[]>}
- */
-async function readWatched(userId) {
-  if (!userId) return [];
-  try {
-    const list = JSON.parse((await getUserSetting(userId, SETTING_KEYS.OPS_WATCHED_FLOWS)) || '[]');
-    return Array.isArray(list) ? list.filter((w) => w && FLOW_ID.test(w.flowId)) : [];
-  } catch {
-    return [];
-  }
-}
-
-/**
- * The flows the viewer watches on the configured instance, each with its state, errors and
- * last activity. A flow the account cannot read (someone else's, deleted) stays in the list
- * with `unreachable`, so it can be removed.
- * @param {string} userId - caller's email
- */
-export async function collectWatchedFlows(userId) {
-  const { baseUrl, token } = await getAppmixerSession(userId);
-  const all = await readWatched(userId);
-  const here = all.filter((w) => w.baseUrl === baseUrl);
-  const flows = await Promise.all(
-    here.map(async (watched) => {
-      const flow = await appmixerGet(baseUrl, token, `/flows/${watched.flowId}`, {
-        projection: 'flowId,name,stage,type,templateId'
-      }).catch((err) => ({ error: message(err) }));
-      // A flow the account cannot read has no logs it could read either: no searches spent on it
-      const [errors, active] = flow?.error
-        ? [null, null]
-        : await Promise.all([
-            flowErrors(baseUrl, token, watched.flowId).catch((err) => ({ error: message(err) })),
-            lastActivity(baseUrl, token, watched.flowId).catch(() => null)
-          ]);
-      return {
-        flowId: watched.flowId,
-        label: watched.label || '',
-        name: flow?.name || '',
-        stage: flow?.stage || null,
-        type: flow?.type || null,
-        unreachable: flow?.error ? unreachable(flow.error) : null,
-        errors,
-        lastActivity: active
-      };
-    })
-  );
-  return { instanceUrl: baseUrl, flows, elsewhere: all.length - here.length };
-}
-
-/**
- * One flow for its log page (`/ops/flow/<id>`): what it is and where its designer is. With
- * `unreachable` when the viewer's Appmixer account cannot read it.
- * @param {string} userId - caller's email
- * @param {string} flowId
- */
-export async function flowInfo(userId, flowId) {
-  const { baseUrl, uiUrl, token } = await getAppmixerSession(userId);
-  const flow = await appmixerGet(baseUrl, token, `/flows/${flowId}`, {
-    projection: 'flowId,name,stage'
-  }).catch((err) => ({ error: message(err) }));
-  return {
-    instanceUrl: baseUrl,
-    designer: `${uiUrl}/designer/${flowId}`,
-    name: flow?.name || '',
-    stage: flow?.stage || null,
-    unreachable: flow?.error ? unreachable(flow.error) : null
-  };
-}
-
-/** @param {string} error - "/flows/<id>: HTTP 404" */
-function unreachable(error) {
-  const status = /HTTP (\d+)/.exec(error)?.[1];
-  if (status === '404') return 'not found on this instance (deleted?)';
-  if (status === '401' || status === '403')
-    return "not readable with the configured Appmixer account (someone else's flow?)";
-  return error;
-}
-
-/**
- * Adds a flow to the viewer's watched flows on the configured instance. `input` is the flow
- * id or anything holding it, e.g. the designer URL. The flow must be readable with the
- * configured account, otherwise its logs would not be either.
- * @param {string} userId
- * @param {string} input
- * @param {string} [label]
- * @returns {Promise<WatchedFlow>}
- */
-export async function addWatchedFlow(userId, input, label = '') {
-  const flowId = FLOW_ID.exec(String(input || ''))?.[0]?.toLowerCase();
-  if (!flowId) throw new WatchError(400, 'No flow id (UUID) found in the input');
-  const { baseUrl, token } = await getAppmixerSession(userId);
-  const flow = await appmixerGet(baseUrl, token, `/flows/${flowId}`, {
-    projection: 'flowId,name'
-  }).catch((err) => {
-    throw new WatchError(400, `Flow ${flowId} is ${unreachable(message(err))}`);
-  });
-  const all = await readWatched(userId);
-  const others = all.filter((w) => !(w.flowId === flowId && w.baseUrl === baseUrl));
-  if (others.filter((w) => w.baseUrl === baseUrl).length >= MAX_WATCHED) {
-    throw new WatchError(400, `At most ${MAX_WATCHED} watched flows per instance`);
-  }
-  /** @type {WatchedFlow} */
-  const watched = {
-    flowId,
-    label: String(label || '')
-      .trim()
-      .slice(0, 100),
-    baseUrl,
-    addedAt: new Date().toISOString()
-  };
-  await setUserSetting(
-    userId,
-    SETTING_KEYS.OPS_WATCHED_FLOWS,
-    JSON.stringify([...others, watched])
-  );
-  return { ...watched, label: watched.label || flow?.name || '' };
-}
-
-/**
- * @param {string} userId
- * @param {string} flowId
- */
-export async function removeWatchedFlow(userId, flowId) {
-  // Only the instance URL, no sign-in: a flow can be removed while the instance is down
-  const baseUrl = (await getAppmixerConfig(userId)).baseUrl.replace(/\/+$/, '');
-  const all = await readWatched(userId);
-  const left = all.filter((w) => !(w.flowId === flowId && w.baseUrl === baseUrl));
-  await setUserSetting(userId, SETTING_KEYS.OPS_WATCHED_FLOWS, JSON.stringify(left));
-  return { removed: all.length - left.length };
-}
-
-/** A refusal of a watched-flow change, with the HTTP status the API answers it with. */
-export class WatchError extends Error {
-  /** @param {number} status @param {string} msg */
-  constructor(status, msg) {
-    super(msg);
-    this.status = status;
-  }
-}
-
 /** The release repo, where the marketplace workflows run (same default as the release page). */
 const RELEASE_REPO = env.RELEASE_TARGET_REPO || 'Appmixer-ai/appmixer-components';
 
@@ -1113,7 +663,7 @@ async function workflowsOfRepo(fullName, token) {
   };
 
   const { workflows = [] } = await get('/actions/workflows?per_page=100');
-  const since = Date.now() - ERROR_WINDOW_DAYS * 24 * 3600 * 1000;
+  const since = Date.now() - RECENT_DAYS * 24 * 3600 * 1000;
   const rows = await Promise.all(
     workflows
       .filter((/** @type {any} */ w) => w.state === 'active')
@@ -1387,7 +937,7 @@ export async function pipelineRunTrace(userId, dir) {
 
   // The Appmixer side, from the log of the two integrations
   if (run.itemNodeId) {
-    const { baseUrl, token, uiUrl } = await getAppmixerSession(userId);
+    const { baseUrl, token, uiUrl } = await getOpsSession(userId);
     const [dispatcher, result] = await Promise.all([
       instanceNamed(baseUrl, token, PIPELINE_DISPATCHER),
       instanceNamed(baseUrl, token, PIPELINE_RESULT)
@@ -1548,7 +1098,7 @@ export async function pipelineRunTrace(userId, dir) {
   // received and sent
   const withRun = events.filter((e) => e.hits?.length);
   if (withRun.length) {
-    const { baseUrl, token } = await getAppmixerSession(userId);
+    const { baseUrl, token } = await getOpsSession(userId);
     const types = [
       ...new Set(
         withRun.flatMap((e) =>
@@ -1577,378 +1127,17 @@ export async function pipelineRunTrace(userId, dir) {
   return { dir, itemNodeId: run.itemNodeId || null, events };
 }
 
-/** Data Store "Connector research" of the Connector research flow (appmixer-components #3022) */
-const RESEARCH_STORE_ID = '6af2e01aebd4d452e1825df9';
-/** Issues the flow files per weekend; candidates ranked below are substitutes */
-const RESEARCH_BATCH_SIZE = 5;
-
-/**
- * The weekend batches of the Connector research flow, read from its Data Store with one listing:
- * every ranking still kept (`queue:<batch>:<rank>` records, newest = `batch`, older = `history`)
- * with each candidate's state, what the research of each batch cost (`run:` records) and how
- * the daily signal collection stands (`sig:<date>` records). `dry` reads the copies a dry test flow keeps behind the key prefix
- * `dry:` instead.
- * @param {string} userId - caller's email
- * @param {boolean} [dry]
- */
-export async function collectConnectorResearch(userId, dry = false) {
-  const { baseUrl, token } = await getAppmixerSession(userId);
-  /** @type {any[]} */
-  const records = [];
-  try {
-    for (let offset = 0; offset < 2000; offset += 100) {
-      const page = await appmixerGet(baseUrl, token, '/store', {
-        storeId: RESEARCH_STORE_ID,
-        limit: '100',
-        offset: String(offset)
-      });
-      if (!Array.isArray(page)) break;
-      records.push(...page);
-      if (page.length < 100) break;
-    }
-  } catch (err) {
-    const status = /HTTP (\d+)/.exec(message(err))?.[1];
-    throw new Error(
-      status === '401' || status === '403' || status === '404'
-        ? `The Data Store "Connector research" (${RESEARCH_STORE_ID}) is not readable with the configured Appmixer account on ${baseUrl} (HTTP ${status}). It belongs to the owner of the Connector research flow.`
-        : message(err)
-    );
-  }
-  const prefix = dry ? 'dry:' : '';
-  /** @type {any[]} */
-  const queue = [];
-  /** @type {any[]} */
-  const runs = [];
-  /** @type {any[]} */
-  const days = [];
-  for (const record of records) {
-    const key = String(record?.key || '');
-    if (!key.startsWith(prefix) || (!dry && key.startsWith('dry:'))) continue;
-    const kind = key.slice(prefix.length).split(':')[0];
-    if (kind !== 'queue' && kind !== 'run' && kind !== 'sig') continue;
-    let value = record.value;
-    if (typeof value === 'string') {
-      try {
-        value = JSON.parse(value);
-      } catch {
-        continue;
-      }
-    }
-    if (!value || typeof value !== 'object') continue;
-    if (kind === 'queue' && value.batch) queue.push(value);
-    if (kind === 'run' && value.at) runs.push(value);
-    if (kind === 'sig' && value.at) days.push({ ...value, day: key.slice(prefix.length + 4) });
-  }
-  const link = (/** @type {unknown} */ url) =>
-    /^https?:\/\//.test(String(url || '')) ? String(url) : '';
-  /** @type {Map<string, any[]>} */
-  const byBatch = new Map();
-  for (const q of queue) {
-    const id = String(q.batch);
-    if (!byBatch.has(id)) byBatch.set(id, []);
-    byBatch.get(id)?.push(q);
-  }
-  // Newest first; a run record without its batch belongs to the ranking it followed
-  const batchIds = [...byBatch.keys()].sort().reverse();
-  const rankedAtOf = (/** @type {any[]} */ items) =>
-    items
-      .map((q) => q.rankedAt)
-      .filter(Boolean)
-      .sort()[0] || '';
-  const starts = batchIds.map((id) => rankedAtOf(byBatch.get(id) || []));
-  const batches = batchIds.map((id, i) => {
-    const items = (byBatch.get(id) || []).sort((a, b) => (a.rank || 0) - (b.rank || 0));
-    const rankedAt = starts[i];
-    const until = i > 0 ? starts[i - 1] : '';
-    const cost = runs
-      .filter((r) =>
-        r.batch ? r.batch === id : rankedAt && r.at >= rankedAt && (!until || r.at < until)
-      )
-      .reduce((sum, r) => sum + (Number(r.cost) || 0), 0);
-    const filed = items.filter((q) => q.status === 'filed').length;
-    return {
-      id,
-      rankedAt,
-      filed,
-      rejected: items.filter((q) => q.status === 'rejected').length,
-      // Once the batch has its issues, the candidates left are unused substitutes, not waiting
-      pending:
-        filed >= RESEARCH_BATCH_SIZE
-          ? 0
-          : items.filter((q) => (q.status || 'pending') === 'pending').length,
-      cost: Math.round(cost * 100) / 100,
-      candidates: items.map((q) => ({
-        rank: q.rank,
-        reserve: !!q.reserve,
-        status: q.status || 'pending',
-        name: String(q.name || ''),
-        category: String(q.category || ''),
-        auth: String(q.auth || ''),
-        website: link(q.website),
-        apiDocsUrl: link(q.apiDocsUrl),
-        whatItDoes: String(q.whatItDoes || ''),
-        whyNow: String(q.whyNow || ''),
-        account: String(q.account || ''),
-        score: q.finalScore ?? q.score ?? null,
-        rankScore: q.score ?? null,
-        confidence: q.finalConfidence ?? q.confidence ?? null,
-        reason: String(q.reason || ''),
-        researchedAt: q.researchedAt || null,
-        issue: q.issue || null,
-        issueUrl: link(q.issueUrl)
-      }))
-    };
-  });
-  days.sort((a, b) => (a.day < b.day ? 1 : -1));
-  const latest = days[0];
-  return {
-    instanceUrl: baseUrl,
-    dry,
-    size: RESEARCH_BATCH_SIZE,
-    batch: batches[0] || null,
-    // Earlier weeks, newest first; the flow keeps queue records for 90 days
-    history: batches.slice(1),
-    signals: {
-      days: days.length,
-      latest: latest
-        ? {
-            day: latest.day,
-            count: Array.isArray(latest.items) ? latest.items.length : 0,
-            feedsOk: latest.feedsOk ?? null,
-            feedsTotal: latest.feedsTotal ?? null
-          }
-        : null
-    }
-  };
-}
-
-/** Title marker of the issues the Connector completeness flow files (appmixer-components #3044) */
-const COMPLETENESS_MARK = '(completeness)';
-
-/**
- * Where the Connector completeness flow stands: which connectors it has checked, which still wait
- * and in what order, and which it never compares. Reads the same Data Store as the research
- * (`cc:queue` = the order of the deployed flow, `cc:checked:<connector>` = one record per check,
- * `cc:done:<date>` = a finished run) and the flow's issues, found by their title marker.
- * @param {string} userId - caller's email
- */
-export async function collectConnectorCompleteness(userId) {
-  const { baseUrl, token } = await getAppmixerSession(userId);
-  /** @type {any[]} */
-  let records;
-  try {
-    records = await appmixerGet(baseUrl, token, '/store', {
-      storeId: RESEARCH_STORE_ID,
-      pattern: '^cc:(queue|checked:|done:)',
-      limit: '1000',
-      offset: '0'
-    });
-  } catch (err) {
-    const status = /HTTP (\d+)/.exec(message(err))?.[1];
-    throw new Error(
-      status === '401' || status === '403' || status === '404'
-        ? `The Data Store "Connector research" (${RESEARCH_STORE_ID}) is not readable with the configured Appmixer account on ${baseUrl} (HTTP ${status}). It belongs to the owner of the Connector completeness flow.`
-        : message(err)
-    );
-  }
-  /** @type {any} */
-  let queue = null;
-  /** @type {Record<string, any>} */
-  const checks = {};
-  let lastRun = '';
-  for (const record of Array.isArray(records) ? records : []) {
-    const key = String(record?.key || '');
-    let value = record.value;
-    if (typeof value === 'string' && /^[[{]/.test(value)) {
-      try {
-        value = JSON.parse(value);
-      } catch {
-        continue;
-      }
-    }
-    if (key === 'cc:queue' && value && Array.isArray(value.rows)) queue = value;
-    else if (key.startsWith('cc:checked:') && value?.at) checks[key.slice(11)] = value;
-    else if (key.startsWith('cc:done:') && String(value) > lastRun) lastRun = String(value);
-  }
-  if (!queue) {
-    throw new Error(
-      'The Connector completeness flow has not published its queue yet (no cc:queue record): it writes it on every run (Mon, Wed, Fri 3:30).'
-    );
-  }
-
-  const issues = await collectCompletenessIssues(userId);
-  /** @type {Record<string, any>} */
-  const issueOf = {};
-  /** @type {Set<string>} */
-  const openFor = new Set();
-  for (const issue of issues) {
-    const connector = issue.title.split(':')[0].trim().toLowerCase();
-    if (issue.state === 'OPEN') openFor.add(connector);
-    // The newest issue of the connector: a later check files a new one
-    if (!issueOf[connector] || issue.number > issueOf[connector].number) issueOf[connector] = issue;
-  }
-
-  const day = 24 * 3600e3;
-  const now = Date.now();
-  const recheckDays = Number(queue.recheckDays) || 120;
-  const retryDays = Number(queue.retryDays) || 14;
-  const cap = Number(queue.cap) || 5;
-  /** @type {Map<string, number>} */
-  const position = new Map(
-    queue.rows.map((/** @type {any} */ r, /** @type {number} */ i) => [
-      String(r.connector).toLowerCase(),
-      i + 1
-    ])
-  );
-  /** @type {Map<string, any>} */
-  const rowOf = new Map(
-    queue.rows.map((/** @type {any} */ r) => [String(r.connector).toLowerCase(), r])
-  );
-  // The same rule as pickConnector in the flow: a check counts for recheckDays, a failed one for retryDays
-  const dueAt = (/** @type {any} */ check) =>
-    Date.parse(check.at) + (check.ok === false ? retryDays : recheckDays) * day;
-
-  const checked = Object.entries(checks)
-    .map(([connector, check]) => {
-      const row = rowOf.get(connector);
-      const issue = issueOf[connector] || null;
-      return {
-        connector: row?.connector || connector,
-        position: position.get(connector) ?? null,
-        at: check.at,
-        ok: check.ok !== false,
-        complete: !!check.complete,
-        reason: String(check.reason || ''),
-        items: Number(check.items) || 0,
-        cost: Number(check.cost) || 0,
-        dueAt: new Date(dueAt(check)).toISOString(),
-        ours: row?.ours ?? null,
-        theirs: row?.theirs ?? null,
-        issue
-      };
-    })
-    .sort((a, b) => (a.at < b.at ? 1 : -1));
-
-  const waiting = queue.rows
-    .filter((/** @type {any} */ r) => {
-      const c = String(r.connector).toLowerCase();
-      if (openFor.has(c)) return false;
-      const check = checks[c];
-      return !check || dueAt(check) <= now;
-    })
-    .map((/** @type {any} */ r) => ({
-      connector: r.connector,
-      position: position.get(String(r.connector).toLowerCase()),
-      ours: r.ours ?? null,
-      theirs: r.theirs ?? null,
-      gap: r.gap ?? null,
-      competitors: [
-        r.pd && 'Pipedream',
-        r.ap && 'Activepieces',
-        r.n8n && 'n8n',
-        r.prismatic && 'Prismatic'
-      ].filter(Boolean),
-      again: !!checks[String(r.connector).toLowerCase()]
-    }));
-
-  return {
-    instanceUrl: baseUrl,
-    scoreboardAt: queue.scoreboardAt || null,
-    recheckDays,
-    retryDays,
-    cap,
-    lastRun: lastRun || null,
-    total: queue.rows.length,
-    open: openFor.size,
-    cost: Math.round(checked.reduce((sum, c) => sum + c.cost, 0) * 100) / 100,
-    checked,
-    waiting,
-    unmatched: Array.isArray(queue.unmatched) ? queue.unmatched.map(String) : []
-  };
-}
-
-/**
- * The issues of the Connector completeness flow in appmixer-components, open and closed, with the
- * Status of their card on the project board. One GraphQL search.
- * @param {string} userId - caller's email
- * @returns {Promise<{ number: number, title: string, url: string, state: string, stateReason: string | null, status: string | null }[]>}
- */
-async function collectCompletenessIssues(userId) {
-  const { token } = await getGitHubConfig(userId);
-  if (!token) throw new Error('No GitHub token to read the completeness issues');
-  const search = `repo:Appmixer-ai/appmixer-components "${COMPLETENESS_MARK}" in:title is:issue`;
-  const query = `query { search(query: ${JSON.stringify(search)}, type: ISSUE, first: 100) { nodes {
-    ... on Issue { number title url state stateReason
-      projectItems(first: 5) { nodes { status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } } } } }`;
-  const response = await fetch('https://api.github.com/graphql', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      'User-Agent': 'appmixer-sanity-check'
-    },
-    body: JSON.stringify({ query }),
-    signal: AbortSignal.timeout(15000)
-  });
-  if (!response.ok) throw new Error(`GitHub completeness issues: HTTP ${response.status}`);
-  const body = await response.json();
-  if (body?.errors?.length && !body?.data?.search) {
-    throw new Error(`GitHub completeness issues: ${body.errors[0]?.message || 'query failed'}`);
-  }
-  return (body?.data?.search?.nodes || [])
-    .filter((/** @type {any} */ n) => n?.number && String(n.title).endsWith(COMPLETENESS_MARK))
-    .map((/** @type {any} */ n) => ({
-      number: n.number,
-      title: n.title,
-      url: n.url,
-      state: n.state,
-      stateReason: n.stateReason || null,
-      status:
-        (n.projectItems?.nodes || [])
-          .map((/** @type {any} */ p) => p?.status?.name)
-          .find(Boolean) || null
-    }));
-}
-
-/**
- * @template T
- * @param {() => Promise<T>} fn
- * @returns {Promise<{ data: T | null, error: string | null }>}
- */
-async function settle(fn) {
-  try {
-    return { data: await fn(), error: null };
-  } catch (err) {
-    return { data: null, error: message(err) };
-  }
-}
-
-/**
- * @param {string} userId - caller's email, or '' for the env configuration
- * @param {{ researchDry?: boolean }} [options] - researchDry: show the dry copy of the research batch
- */
-export async function buildOpsOverview(userId, { researchDry = false } = {}) {
-  const [appmixer, watched, research, completeness, workflows, openclaw] = await Promise.all([
-    settle(() => collectAppmixer(userId)),
-    settle(() => collectWatchedFlows(userId)),
-    settle(() => collectConnectorResearch(userId, researchDry)),
-    settle(() => collectConnectorCompleteness(userId)),
+/** @param {string} userId - caller's email, or '' for the env configuration */
+export async function buildOpsOverview(userId) {
+  const [automations, workflows, openclaw] = await Promise.all([
+    settle(() => collectAutomations(userId)),
     settle(() => collectWorkflows(userId)),
     settle(() => collectOpenClaw())
   ]);
-  linkHooksToCallers(openclaw.data, appmixer.data);
+  linkHooksToCallers(openclaw.data, automations.data);
   // The board cards the pipeline runs worked on, for the runs grouped by card
   const cards = await settle(() => collectBoardCards(userId, openclaw.data));
-  return {
-    generatedAt: new Date().toISOString(),
-    appmixer,
-    watched,
-    research,
-    completeness,
-    workflows,
-    openclaw,
-    cards
-  };
+  return { generatedAt: new Date().toISOString(), automations, workflows, openclaw, cards };
 }
 
 /**
@@ -2002,17 +1191,14 @@ async function collectBoardCards(userId, openclaw) {
 }
 
 /**
- * Names, on each OpenClaw hook, the integration instances whose HTTP component posts to its URL,
- * and on each instance the hooks it calls. Matched on the path (`/hooks/<name>`), so a host
+ * Names, on each OpenClaw hook, the automations whose HTTP component posts to its URL, and on
+ * each automation the hooks it calls. Matched on the path (`/hooks/<name>`), so a host
  * renamed or fronted by another domain still pairs.
  * @param {any} openclaw
- * @param {any} appmixer
+ * @param {any} automations
  */
-function linkHooksToCallers(openclaw, appmixer) {
-  if (!openclaw?.hooks?.length || !appmixer?.templates) return;
-  const instances = appmixer.templates.flatMap((/** @type {any} */ template) =>
-    (template.instances || []).map((/** @type {any} */ instance) => ({ template, instance }))
-  );
+function linkHooksToCallers(openclaw, automations) {
+  if (!openclaw?.hooks?.length || !automations?.flows) return;
   for (const hook of openclaw.hooks) {
     const hookPath = new URL(hook.url, 'https://x').pathname;
     /** The path of a webhook URL, as a pattern when a variable ({{{…}}}) fills part of it */
@@ -2034,19 +1220,19 @@ function linkHooksToCallers(openclaw, appmixer) {
     const exact = [];
     /** @type {any[]} */
     const dynamic = [];
-    for (const { template, instance } of instances) {
-      for (const webhook of instance.webhooks || []) {
+    for (const flow of automations.flows) {
+      for (const webhook of flow.webhooks) {
         const m = pathMatches(webhook.url);
-        if (m.match) (m.dynamic ? dynamic : exact).push({ template, instance, webhook });
+        if (m.match) (m.dynamic ? dynamic : exact).push({ flow, webhook });
       }
     }
     const callers = exact.length ? exact : dynamic;
-    hook.callers = callers.map(({ template, instance, webhook }) => {
-      instance.hooks.push(hook.id);
+    hook.callers = callers.map(({ flow, webhook }) => {
+      flow.hooks.push(hook.id);
       return {
-        flowId: instance.flowId,
-        name: template.name,
-        stage: instance.stage,
+        flowId: flow.flowId,
+        name: flow.name,
+        stage: flow.stage,
         component: exact.length ? webhook.label : `${webhook.label}, hook chosen per message`
       };
     });

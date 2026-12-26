@@ -4,8 +4,15 @@
   import { invalidateAll } from '$app/navigation';
   import { page } from '$app/state';
   import { onMount, tick, untrack } from 'svelte';
-  import { Check, ExternalLink, RefreshCw, ScrollText, X } from 'lucide-svelte';
+  import { Check, ExternalLink, RefreshCw, X } from 'lucide-svelte';
 
+  import Automations from '$lib/components/ops/Automations.svelte';
+  import {
+    ago,
+    automationState,
+    ERROR_WINDOWS,
+    recentErrors
+  } from '$lib/components/ops/automation-state.js';
   import BlockTools from '$lib/components/ops/BlockTools.svelte';
   import Chevron from '$lib/components/ops/Chevron.svelte';
   import RunStep from '$lib/components/ops/RunStep.svelte';
@@ -13,35 +20,10 @@
 
   let { data } = $props();
 
-  const appmixer = $derived(data.appmixer?.data);
   const workflows = $derived(data.workflows?.data);
   const openclaw = $derived(data.openclaw?.data);
-  const watched = $derived(data.watched?.data);
-  const research = $derived(data.research?.data);
-  // Candidates whose details (why now, test account) are open, keyed "<batch>:<rank>"
-  /** @type {Record<string, boolean>} */
-  let researchOpen = $state({});
-  // Earlier weekend batches that are unfolded, by batch id
-  /** @type {Record<string, boolean>} */
-  let researchWeekOpen = $state({});
-  const completeness = $derived(data.completeness?.data);
-  // The whole waiting list and the connectors without a counterpart are folded by default
-  let completenessAllWaiting = $state(false);
-  let completenessUnmatched = $state(false);
-  const COMPLETENESS_WAITING_SHOWN = 10;
-
-  const instances = $derived((appmixer?.templates || []).flatMap((t) => t.instances));
-
   // Errors count, and show in red, only within the window picked here; older ones fade out.
   // The pick is the viewer's own and is remembered in the browser.
-  const ERROR_WINDOWS = [
-    { key: '1h', label: '1 h', ms: 3600e3 },
-    { key: '24h', label: '24 h', ms: 24 * 3600e3 },
-    { key: '3d', label: '3 d', ms: 3 * 24 * 3600e3 },
-    { key: '7d', label: '7 d', ms: 7 * 24 * 3600e3 }
-  ];
-  /** An error newer than this is marked new */
-  const NEW_MS = 3600e3;
   const ERROR_WINDOW_KEY = 'ops.errorWindow';
   let errorWindowKey = $state('24h');
   onMount(() => {
@@ -65,23 +47,6 @@
       // Not remembered, still applied
     }
   }
-  /**
-   * Errors of an instance within the picked window.
-   * @param {any} instance
-   * @returns {number}
-   */
-  const recentErrors = (instance) =>
-    instance.errors?.byWindow?.[errorWindow.key] ?? instance.errors?.total ?? 0;
-  /** @param {string | null | undefined} at */
-  const withinWindow = (at) => !!at && Date.now() - new Date(at).getTime() <= errorWindow.ms;
-  /** @param {string | null | undefined} at */
-  const isNew = (at) => !!at && Date.now() - new Date(at).getTime() <= NEW_MS;
-  /**
-   * Whether a day of the error histogram reaches into the picked window.
-   * @param {string} day - YYYY-MM-DD
-   */
-  const dayInWindow = (day) =>
-    new Date(`${day}T00:00`).getTime() + 24 * 3600e3 > Date.now() - errorWindow.ms;
   /** One group per repository, each with its active and inactive workflows. */
   const workflowRepos = $derived(
     (workflows?.repos || []).map((/** @type {any} */ group) => ({
@@ -91,25 +56,21 @@
     }))
   );
   const activeWorkflows = $derived(workflowRepos.flatMap((group) => group.active));
+  const automationStates = $derived(
+    (data.automations?.data?.flows || []).map((/** @type {any} */ flow) =>
+      automationState(flow, recentErrors(flow, errorWindow.key))
+    )
+  );
+  /** @param {string[]} keys */
+  const inState = (...keys) => automationStates.filter((s) => keys.includes(s.key)).length;
   const stats = $derived({
-    templates: appmixer?.templates?.length ?? 0,
-    running: instances.filter((i) => i.stage === 'running').length,
-    instances: instances.length,
-    withErrors: instances.filter((i) => recentErrors(i) > 0).length,
-    outdated: instances.filter((i) => i.outdated).length,
-    missing: (appmixer?.templates || []).filter(
-      (t) => !t.instances.some((i) => i.stage === 'running')
-    ).length,
+    automations: automationStates.length,
+    down: inState('stopped', 'silent'),
+    withErrors: inState('errors'),
     workflowsFailing: activeWorkflows.filter((w) => w.last?.conclusion === 'failure').length,
     workflowsWaiting: activeWorkflows.reduce((n, w) => n + (w.recent?.waiting || 0), 0)
   });
 
-  // Run panels, one per instance, loaded a page at a time from /api/ops/runs. `next` is
-  // where the page after the runs shown starts (null: there is none), `more` whether that
-  // page is the one being loaded. `open` holds what is expanded in the tree, by path: a run,
-  // a component, one of its ports, its data, an entry.
-  /** @type {Record<string, { errorsOnly: boolean, loading: boolean, more: boolean, error: string | null, runs: any[], next: string | null, open: Record<string, boolean> }>} */
-  let logPanels = $state({});
   let showDeployLog = $state(false);
 
   // Runs of the pipeline stages on the OpenClaw host, newest first, running ones included. A
@@ -324,100 +285,6 @@
       hourCycle: 'h23'
     });
 
-  /**
-   * Loads the newest runs of an instance, or with `more` the page after the ones shown.
-   * @param {string} flowId @param {boolean} errorsOnly @param {boolean} [more]
-   */
-  async function loadLogs(flowId, errorsOnly, more = false) {
-    const shown = logPanels[flowId];
-    const before = more && shown?.next ? `&before=${encodeURIComponent(shown.next)}` : '';
-    logPanels[flowId] = {
-      errorsOnly,
-      loading: true,
-      more,
-      error: null,
-      runs: shown?.runs || [],
-      next: more ? (shown?.next ?? null) : null,
-      open: shown?.open || {}
-    };
-    try {
-      const response = await fetch(
-        `/api/ops/runs?flowId=${flowId}${errorsOnly ? '&errors=1' : ''}${before}`
-      );
-      const body = await response.json().catch(() => null);
-      if (!response.ok) throw new Error(body?.message || `HTTP ${response.status}`);
-      const panel = logPanels[flowId];
-      if (panel) {
-        // A run with errors on both sides of a page boundary comes with both pages
-        const known = new Set(more ? panel.runs.map((run) => run.id) : []);
-        panel.runs = more
-          ? [...panel.runs, ...body.runs.filter((/** @type {any} */ run) => !known.has(run.id))]
-          : body.runs;
-        panel.next = body.next;
-      }
-    } catch (e) {
-      if (logPanels[flowId]) logPanels[flowId].error = /** @type {Error} */ (e).message;
-    } finally {
-      if (logPanels[flowId]) logPanels[flowId].loading = false;
-    }
-  }
-
-  /** @param {string} flowId @param {boolean} [errorsOnly] */
-  function toggleLogs(flowId, errorsOnly = false) {
-    if (logPanels[flowId] && logPanels[flowId].errorsOnly === errorsOnly) {
-      delete logPanels[flowId];
-    } else {
-      loadLogs(flowId, errorsOnly);
-    }
-  }
-
-  // Watched flows: any flow added by its id or designer URL, kept in the viewer's settings
-  let watchInput = $state('');
-  let watchLabel = $state('');
-  let watching = $state(false);
-  /** @type {string | null} */
-  let watchError = $state(null);
-  /** @type {Record<string, boolean>} */
-  let unwatching = $state({});
-
-  async function watch(/** @type {SubmitEvent} */ event) {
-    event.preventDefault();
-    if (!watchInput.trim()) return;
-    watching = true;
-    watchError = null;
-    try {
-      const response = await fetch('/api/ops/watched', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ flow: watchInput, label: watchLabel })
-      });
-      const body = await response.json().catch(() => null);
-      if (!response.ok) throw new Error(body?.message || `HTTP ${response.status}`);
-      watchInput = '';
-      watchLabel = '';
-      await invalidateAll();
-    } catch (e) {
-      watchError = /** @type {Error} */ (e).message;
-    } finally {
-      watching = false;
-    }
-  }
-
-  /** @param {string} flowId */
-  async function unwatch(flowId) {
-    unwatching[flowId] = true;
-    try {
-      const response = await fetch(`/api/ops/watched?flowId=${flowId}`, { method: 'DELETE' });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      delete logPanels[flowId];
-      await invalidateAll();
-    } catch (e) {
-      watchError = /** @type {Error} */ (e).message;
-    } finally {
-      delete unwatching[flowId];
-    }
-  }
-
   let refreshing = $state(false);
   async function refresh() {
     refreshing = true;
@@ -428,33 +295,6 @@
     }
   }
 
-  /** @param {string | null | undefined} value */
-
-  function ago(value) {
-    if (!value) return '—';
-    const diff = Date.now() - new Date(value).getTime();
-    if (isNaN(diff)) return '—';
-    const minutes = Math.round(diff / 60000);
-    if (minutes < 1) return 'just now';
-    if (minutes < 60) return `${minutes}m ago`;
-    const hours = Math.round(minutes / 60);
-    if (hours < 48) return `${hours}h ago`;
-    return `${Math.round(hours / 24)}d ago`;
-  }
-
-  /** @param {string | null | undefined} value - a future time, as "in 5d" */
-  function inDays(value) {
-    if (!value) return '—';
-    const days = Math.ceil((new Date(value).getTime() - Date.now()) / (24 * 3600e3));
-    if (isNaN(days)) return '—';
-    return days <= 0 ? 'now' : `in ${days}d`;
-  }
-
-  /** @param {string | null | undefined} flowId */
-
-  const designer = (flowId) =>
-    appmixer?.uiUrl && flowId ? `${appmixer.uiUrl}/designer/${flowId}` : null;
-
   /** @param {any} run */
 
   const runClass = (run) => {
@@ -464,231 +304,11 @@
     if (run.conclusion === 'failure') return 'bg-red-50 text-red-700 border-red-200';
     return 'bg-amber-50 text-amber-800 border-amber-200';
   };
-
-  /** @param {Array<{count: number}>} buckets */
-
-  const maxBucket = (buckets) =>
-    Math.max(1, ...(buckets || []).map((/** @type {{count: number}} */ b) => b.count));
 </script>
 
 <svelte:head>
   <title>Operations - Appmixer Sanity Check</title>
 </svelte:head>
-
-<!-- One flow on /ops — an integration instance or a watched flow: its state, errors, last
-     activity, and the run tree loaded on demand. -->
-{#snippet flowRow(/** @type {any} */ instance, isWatched = false)}
-  <div
-    class="flex flex-wrap items-center gap-3 text-sm pl-3 border-l-2 {instance.stage ===
-      'running' && !instance.unreachable
-      ? 'border-green-400'
-      : 'border-red-400'}"
-  >
-    {#if isWatched}
-      <span class="font-medium" title={instance.flowId}
-        >{instance.label || instance.name || instance.flowId}</span
-      >
-      {#if instance.label && instance.name && instance.label !== instance.name}
-        <span class="text-xs text-muted-foreground">{instance.name}</span>
-      {/if}
-    {/if}
-    {#if instance.unreachable}
-      <span class="text-xs text-red-700">{instance.unreachable}</span>
-    {:else}
-      <Badge
-        variant="outline"
-        class={instance.stage === 'running' ? 'text-green-700' : 'text-red-700'}
-        >{instance.stage}</Badge
-      >
-    {/if}
-    {#if isWatched}
-      {#if instance.type === 'integration-instance'}
-        <span class="text-xs text-muted-foreground">integration instance</span>
-      {/if}
-    {:else}
-      <span class="text-xs text-muted-foreground">rev {instance.revision ?? '—'}</span>
-    {/if}
-    {#if instance.outdated}
-      <Badge variant="outline" class="text-amber-800 bg-amber-50">behind template — recreate</Badge>
-    {/if}
-    <span class="text-xs text-muted-foreground">last activity {ago(instance.lastActivity)}</span>
-    {#each instance.hooks || [] as hookId}
-      <a class="text-xs hover:underline" href="#openclaw">→ OpenClaw hook {hookId}</a>
-    {/each}
-    {#if instance.unreachable}
-      <!-- the reason is shown next to the name -->
-    {:else if instance.errors?.error}
-      <span class="text-xs text-red-700">errors: {instance.errors.error}</span>
-    {:else if instance.errors?.total}
-      {@const recent = recentErrors(instance)}
-      {@const last = instance.errors.last}
-      <span
-        class="inline-flex items-end gap-0.5 h-4"
-        title="errors per day, last 7 days; grey: before the last {errorWindow.label}"
-      >
-        {#each instance.errors.buckets as bucket}
-          <span
-            class="w-1.5 rounded-sm {dayInWindow(bucket.day)
-              ? 'bg-red-400'
-              : 'bg-muted-foreground/25'}"
-            style="height: {Math.max(
-              2,
-              Math.round((bucket.count / maxBucket(instance.errors.buckets)) * 16)
-            )}px"
-            title="{bucket.day}: {bucket.count}"
-          ></span>
-        {/each}
-      </span>
-      {#if recent}
-        {#if isNew(last?.at)}
-          <span
-            class="px-1.5 rounded bg-red-600 text-white text-[10px] font-semibold uppercase"
-            title="an error in the last hour">new</span
-          >
-        {/if}
-        <button
-          type="button"
-          class="text-xs text-red-700 underline decoration-dotted hover:decoration-solid"
-          onclick={() => toggleLogs(instance.flowId, true)}
-          >{recent} error{recent === 1 ? '' : 's'} / {errorWindow.label}</button
-        >
-        {#if last}
-          <span
-            class="text-xs text-muted-foreground truncate {isWatched
-              ? 'basis-0 grow min-w-0'
-              : 'max-w-xl'}"
-            title={last.message}
-          >
-            last {ago(last.at)} in {last.component}: {last.message}
-          </span>
-        {/if}
-      {:else}
-        <span class="text-xs text-green-700">no errors / {errorWindow.label}</span>
-        <!-- Older ones stay reachable, without drawing the eye -->
-        <button
-          type="button"
-          class="text-xs text-muted-foreground/70 underline decoration-dotted hover:text-foreground"
-          title={last ? `last ${ago(last.at)} in ${last.component}: ${last.message}` : ''}
-          onclick={() => toggleLogs(instance.flowId, true)}
-          >{instance.errors.total} older, last {ago(last?.at)}</button
-        >
-      {/if}
-    {:else}
-      <span class="text-xs text-green-700">no errors / {errorWindow.label}</span>
-    {/if}
-    <button
-      type="button"
-      class="ml-auto inline-flex items-center gap-1 text-xs hover:text-foreground {logPanels[
-        instance.flowId
-      ]
-        ? 'text-foreground font-medium'
-        : 'text-muted-foreground'}"
-      onclick={() => toggleLogs(instance.flowId)}
-    >
-      <ScrollText size={12} /> runs
-    </button>
-    {#if designer(instance.flowId)}
-      <a
-        class="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-        href={designer(instance.flowId)}
-        target="_blank"
-        rel="noreferrer"
-      >
-        designer <ExternalLink size={12} />
-      </a>
-    {/if}
-    {#if isWatched}
-      <button
-        type="button"
-        class="text-xs text-muted-foreground hover:text-red-700"
-        title="Stop watching this flow"
-        disabled={unwatching[instance.flowId]}
-        onclick={() => unwatch(instance.flowId)}><X size={12} /></button
-      >
-    {/if}
-  </div>
-  {#if logPanels[instance.flowId]}
-    {@const panel = logPanels[instance.flowId]}
-    <div class="ml-3 border rounded-md bg-muted/30">
-      <div class="flex items-center gap-2 px-3 py-2 border-b text-xs">
-        <span class="font-medium"
-          >{panel.loading && !panel.more
-            ? 'Loading…'
-            : `Last ${panel.runs.length} runs${panel.errorsOnly ? ' with errors' : ''}`}</span
-        >
-        <button
-          type="button"
-          class="px-2 py-0.5 rounded border {!panel.errorsOnly
-            ? 'bg-background font-medium'
-            : 'text-muted-foreground'}"
-          onclick={() => loadLogs(instance.flowId, false)}>All</button
-        >
-        <button
-          type="button"
-          class="px-2 py-0.5 rounded border {panel.errorsOnly
-            ? 'bg-background font-medium'
-            : 'text-muted-foreground'}"
-          onclick={() => loadLogs(instance.flowId, true)}>Errors only</button
-        >
-        <button
-          type="button"
-          class="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"
-          onclick={() => loadLogs(instance.flowId, panel.errorsOnly)}
-          disabled={panel.loading}
-        >
-          <RefreshCw size={12} class={panel.loading ? 'animate-spin' : ''} /> reload
-        </button>
-        <button
-          type="button"
-          class="ml-auto text-muted-foreground hover:text-foreground"
-          onclick={() => delete logPanels[instance.flowId]}>✕</button
-        >
-      </div>
-      {#if panel.error}
-        <div class="px-3 py-2 text-xs text-red-700">{panel.error}</div>
-      {:else if panel.loading && !panel.runs.length}
-        <div class="px-3 py-2 text-xs text-muted-foreground">Loading…</div>
-      {:else if !panel.runs.length}
-        <div class="px-3 py-2 text-xs text-muted-foreground">
-          {panel.errorsOnly ? 'No runs with errors.' : 'No runs.'}
-        </div>
-      {:else}
-        <div
-          class="max-h-[70vh] overflow-auto divide-y text-xs {panel.loading && !panel.more
-            ? 'opacity-50'
-            : ''}"
-        >
-          {#each panel.runs as run (run.id)}
-            <!-- Runs before the error window are there for reference only -->
-            <div
-              class="px-3 py-0.5 {withinWindow(run.at) ? '' : 'opacity-50'}"
-              title={withinWindow(run.at) ? '' : `before the last ${errorWindow.label}`}
-            >
-              <RunStep
-                open={panel.open}
-                toggle={(key, value) => (panel.open[key] = value)}
-                path={run.id}
-                node={run.root}
-                {run}
-                alone
-              />
-            </div>
-          {/each}
-          {#if panel.next}
-            <button
-              type="button"
-              class="w-full px-3 py-2 text-left text-muted-foreground hover:text-foreground hover:bg-muted/50"
-              disabled={panel.loading}
-              onclick={() => loadLogs(instance.flowId, panel.errorsOnly, true)}
-            >
-              {panel.loading && panel.more ? 'Loading…' : 'Load next…'}
-            </button>
-          {/if}
-        </div>
-      {/if}
-    </div>
-  {/if}
-{/snippet}
 
 <!-- A block of text cut to a few lines; the icon in its corner or a double click (or double tap)
      shows it whole -->
@@ -786,8 +406,8 @@
     <div>
       <h1 class="text-3xl font-bold">Operations</h1>
       <p class="text-muted-foreground">
-        Everything that runs the connector CI: Appmixer integrations, GitHub workflows and the
-        OpenClaw agents
+        Everything that runs the connector CI: our Appmixer flows, GitHub workflows and the OpenClaw
+        agents
       </p>
     </div>
     <div class="flex items-center gap-3">
@@ -800,7 +420,7 @@
   </div>
 
   <!-- Summary -->
-  <div class="grid grid-cols-2 md:grid-cols-7 gap-3">
+  <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
     <a
       href="#pipeline"
       class="border rounded-lg p-3 hover:bg-muted/50 {pipelineRunning
@@ -810,32 +430,23 @@
       <div class="text-2xl font-bold">{pipelineRunning}</div>
       <div class="text-xs text-muted-foreground">Pipeline stages running</div>
     </a>
-    <a href="#appmixer" class="border rounded-lg p-3 hover:bg-muted/50">
-      <div class="text-2xl font-bold">{stats.running}/{stats.instances}</div>
-      <div class="text-xs text-muted-foreground">Integrations running</div>
-    </a>
     <a
-      href="#appmixer"
-      class="border rounded-lg p-3 {stats.missing ? 'bg-red-50 border-red-200' : ''}"
+      href="#automations"
+      class="border rounded-lg p-3 {stats.down ? 'bg-red-50 border-red-200' : ''}"
     >
-      <div class="text-2xl font-bold">{stats.missing}</div>
-      <div class="text-xs text-muted-foreground">Templates with no running instance</div>
+      <div class="text-2xl font-bold">{data.automations?.error ? 'error' : stats.down}</div>
+      <div class="text-xs text-muted-foreground">
+        Automations stopped or silent, of {stats.automations}
+      </div>
     </a>
     <a
-      href="#appmixer"
+      href="#automations"
       class="border rounded-lg p-3 {stats.withErrors ? 'bg-amber-50 border-amber-200' : ''}"
     >
       <div class="text-2xl font-bold">{stats.withErrors}</div>
       <div class="text-xs text-muted-foreground">
-        Instances with errors ({errorWindow.label})
+        Automations with errors ({errorWindow.label})
       </div>
-    </a>
-    <a
-      href="#appmixer"
-      class="border rounded-lg p-3 {stats.outdated ? 'bg-amber-50 border-amber-200' : ''}"
-    >
-      <div class="text-2xl font-bold">{stats.outdated}</div>
-      <div class="text-xs text-muted-foreground">Instances behind their template</div>
     </a>
     <a
       href="#workflows"
@@ -1270,434 +881,12 @@
     {/if}
   </section>
 
-  <!-- Appmixer -->
-  <section id="appmixer" class="space-y-3">
-    <div class="flex items-baseline justify-between">
-      <div class="flex items-baseline gap-4">
-        <h2 class="text-xl font-semibold">Appmixer integrations</h2>
-        {#if appmixer}
-          <span class="flex items-center gap-1 text-xs text-muted-foreground">
-            errors in
-            {#each ERROR_WINDOWS as w (w.key)}
-              <button
-                type="button"
-                class="px-2 py-0.5 rounded border {w.key === errorWindow.key
-                  ? 'bg-foreground text-background border-foreground'
-                  : 'hover:text-foreground'}"
-                onclick={() => pickErrorWindow(w.key)}>{w.label}</button
-              >
-            {/each}
-          </span>
-        {/if}
-      </div>
-      {#if appmixer}
-        <span class="text-xs text-muted-foreground">
-          {appmixer.instanceUrl} · category <code>{appmixer.category?.name || 'missing'}</code> ·
-          <a class="underline" href="/automation-hub">Automation Hub</a>
-        </span>
-      {/if}
-    </div>
-    {#if data.appmixer?.error}
-      <div class="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-700">
-        {data.appmixer.error}
-      </div>
-    {:else if appmixer}
-      <div class="border rounded-lg divide-y">
-        {#each appmixer.templates as template (template.flowId)}
-          <div class="p-3 space-y-2">
-            <div class="flex items-center justify-between gap-3">
-              <div class="font-medium">{template.name}</div>
-              <div class="flex items-center gap-2 text-xs text-muted-foreground">
-                <span>template rev {template.revision ?? '—'}</span>
-                {#if designer(template.originFlowId)}
-                  <a
-                    class="inline-flex items-center gap-1 hover:text-foreground"
-                    href={designer(template.originFlowId)}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    draft <ExternalLink size={12} />
-                  </a>
-                {/if}
-              </div>
-            </div>
-            {#if template.instances.length === 0}
-              <div class="text-sm text-red-700">No instance — nothing runs this integration.</div>
-            {/if}
-            {#each template.instances as instance (instance.flowId)}
-              {@render flowRow(instance)}
-            {/each}
-          </div>
-        {/each}
-      </div>
-    {/if}
-  </section>
-
-  <!-- Watched flows -->
-  <section id="watched" class="space-y-3">
-    <div class="flex items-baseline justify-between">
-      <h2 class="text-xl font-semibold">Watched flows</h2>
-      {#if watched}
-        <span class="text-xs text-muted-foreground">
-          {watched.instanceUrl} · your list{watched.elsewhere
-            ? ` · ${watched.elsewhere} more on other instances`
-            : ''}
-        </span>
-      {/if}
-    </div>
-    <form class="flex flex-wrap items-center gap-2" onsubmit={watch}>
-      <input
-        class="flex-1 min-w-72 h-8 px-2 text-sm border rounded-md bg-background"
-        placeholder="Flow id or designer URL"
-        bind:value={watchInput}
-      />
-      <input
-        class="w-56 h-8 px-2 text-sm border rounded-md bg-background"
-        placeholder="Label (optional)"
-        bind:value={watchLabel}
-      />
-      <Button type="submit" size="sm" disabled={watching || !watchInput.trim()}>
-        {watching ? 'Adding…' : 'Watch'}
-      </Button>
-    </form>
-    {#if watchError}
-      <div class="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-700">
-        {watchError}
-      </div>
-    {/if}
-    {#if data.watched?.error}
-      <div class="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-700">
-        {data.watched.error}
-      </div>
-    {:else if watched?.flows?.length}
-      <div class="border rounded-lg divide-y">
-        {#each watched.flows as flow (flow.flowId)}
-          <div class="p-3 space-y-2">
-            {@render flowRow(flow, true)}
-          </div>
-        {/each}
-      </div>
-    {:else}
-      <div class="text-sm text-muted-foreground">
-        No watched flows. Add any flow by its id to see its errors and runs here.
-      </div>
-    {/if}
-  </section>
-
-  {#snippet researchCandidates(/** @type {any} */ batch)}
-    <div class="border rounded-lg divide-y">
-      {#each batch.candidates as c (c.rank)}
-        <div class="p-3 space-y-1">
-          <div class="flex items-center gap-3">
-            <button
-              type="button"
-              class="text-muted-foreground hover:text-foreground"
-              aria-label="Details of {c.name}"
-              aria-expanded={!!researchOpen[`${batch.id}:${c.rank}`]}
-              onclick={() => (researchOpen[`${batch.id}:${c.rank}`] = !researchOpen[`${batch.id}:${c.rank}`])}
-            >
-              <Chevron open={!!researchOpen[`${batch.id}:${c.rank}`]} />
-            </button>
-            <span class="w-5 text-right text-xs tabular-nums text-muted-foreground">{c.rank}</span
-            >
-            {#if c.website}
-              <a
-                class="font-medium hover:underline"
-                href={c.website}
-                target="_blank"
-                rel="noreferrer">{c.name}</a
-              >
-            {:else}
-              <span class="font-medium">{c.name}</span>
-            {/if}
-            <span class="text-xs text-muted-foreground">{c.category} · {c.auth}</span>
-            <span class="text-xs tabular-nums text-muted-foreground" title="Score out of 100"
-              >score {c.score ?? '–'}</span
-            >
-            <span class="ml-auto flex items-center gap-2 text-xs">
-              {#if c.status === 'filed'}
-                {#if c.issueUrl}
-                  <a
-                    class="px-2 py-0.5 rounded bg-green-100 text-green-800 hover:underline"
-                    href={c.issueUrl}
-                    target="_blank"
-                    rel="noreferrer">issue #{c.issue}</a
-                  >
-                {:else}
-                  <span class="px-2 py-0.5 rounded bg-green-100 text-green-800">passed</span>
-                {/if}
-              {:else if c.status === 'rejected'}
-                <span class="px-2 py-0.5 rounded bg-red-100 text-red-800">turned down</span>
-              {:else if c.reserve}
-                <span class="px-2 py-0.5 rounded bg-muted text-muted-foreground">substitute</span>
-              {:else}
-                <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800">waiting</span>
-              {/if}
-            </span>
-          </div>
-          {#if c.status === 'rejected' && c.reason}
-            <div class="pl-14 text-xs text-red-700">{c.reason}</div>
-          {/if}
-          {#if researchOpen[`${batch.id}:${c.rank}`]}
-            <div class="pl-14 space-y-1 text-sm text-muted-foreground">
-              {#if c.whatItDoes}<p>{c.whatItDoes}</p>{/if}
-              {#if c.whyNow}<p><span class="text-foreground">Why now:</span> {c.whyNow}</p>{/if}
-              {#if c.account}
-                <p><span class="text-foreground">Test account:</span> {c.account}</p>
-              {/if}
-              <p class="text-xs">
-                {#if c.apiDocsUrl}
-                  <a class="underline" href={c.apiDocsUrl} target="_blank" rel="noreferrer"
-                    >API docs</a
-                  > ·
-                {/if}
-                ranked with score {c.rankScore ?? '–'}, confidence {c.confidence ?? '–'}
-                {#if c.researchedAt}· researched {ago(c.researchedAt)}{/if}
-              </p>
-            </div>
-          {/if}
-        </div>
-      {/each}
-    </div>
-  {/snippet}
-
-  <!-- Connector research: the current weekend batch, earlier weeks below -->
-  <section id="research" class="space-y-3">
-    <div class="flex items-baseline justify-between gap-4">
-      <div class="flex items-baseline gap-3">
-        <h2 class="text-xl font-semibold">Connector research</h2>
-        {#if research?.dry}
-          <Badge variant="outline">dry run copy</Badge>
-        {/if}
-      </div>
-      <span class="text-xs text-muted-foreground">
-        ranking Friday 12:00 · candidates researched Sat–Mon at 0, 5, 10, 15 and 20 h
-      </span>
-    </div>
-    {#if data.research?.error}
-      <div class="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-700">
-        {data.research.error}
-      </div>
-    {:else if research?.batch}
-      {@const batch = research.batch}
-      <div class="text-sm">
-        Batch <span class="font-medium">{batch.id}</span> ·
-        <span class="font-medium">{batch.filed} of {research.size} issues</span>
-        {#if batch.rejected}· {batch.rejected} turned down{/if}
-        {#if batch.pending}· {batch.pending} waiting{/if}
-        · research ${batch.cost.toFixed(2)}
-      </div>
-      {@render researchCandidates(batch)}
-      {#if research.history?.length}
-        <div class="space-y-1">
-          <div class="text-sm font-medium pt-2">Earlier weeks</div>
-          <div class="border rounded-lg divide-y">
-            {#each research.history as week (week.id)}
-              <div>
-                <button
-                  type="button"
-                  class="w-full flex items-center gap-3 p-3 text-left text-sm hover:bg-muted/50"
-                  aria-expanded={!!researchWeekOpen[week.id]}
-                  onclick={() => (researchWeekOpen[week.id] = !researchWeekOpen[week.id])}
-                >
-                  <span class="text-muted-foreground"><Chevron open={!!researchWeekOpen[week.id]} /></span>
-                  <span class="font-medium tabular-nums">{week.id}</span>
-                  <span>
-                    {week.filed} of {research.size} issues<span class="text-muted-foreground"
-                      >{#if week.rejected}
-                        · {week.rejected} turned down{/if}{#if week.pending}
-                        · {week.pending} not reached{/if} · research ${week.cost.toFixed(2)}</span
-                    >
-                  </span>
-                  <span class="ml-auto truncate text-xs text-muted-foreground">
-                    {week.candidates
-                      .filter((/** @type {any} */ c) => c.status === 'filed')
-                      .map((/** @type {any} */ c) => c.name)
-                      .join(', ')}
-                  </span>
-                </button>
-                {#if researchWeekOpen[week.id]}
-                  <div class="px-3 pb-3">{@render researchCandidates(week)}</div>
-                {/if}
-              </div>
-            {/each}
-          </div>
-        </div>
-      {/if}
-    {:else}
-      <div class="text-sm text-muted-foreground">
-        No batch yet. The first ranking is created on Friday at 12:00; its candidates show up here.
-      </div>
-    {/if}
-    {#if research?.signals}
-      <div class="text-xs text-muted-foreground">
-        Signal collection (daily 3:00): {research.signals.days}
-        {research.signals.days === 1 ? 'day' : 'days'} stored{#if research.signals.latest}, latest
-          {research.signals.latest.day} with {research.signals.latest.count} signals from
-          {research.signals.latest.feedsOk ?? '?'}/{research.signals.latest.feedsTotal ?? '?'} feeds{/if}
-      </div>
-    {/if}
-  </section>
-
-  <!-- Connector completeness: which existing connectors were compared with the competitors -->
-  <section id="completeness" class="space-y-3">
-    <div class="flex items-baseline justify-between gap-4">
-      <h2 class="text-xl font-semibold">Connector completeness</h2>
-      <span class="text-xs text-muted-foreground">
-        Mon, Wed, Fri 3:30 · one connector per run · rechecked after {completeness?.recheckDays ??
-          120} days, a failed one after {completeness?.retryDays ?? 14} days
-      </span>
-    </div>
-    {#if data.completeness?.error}
-      <div class="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-700">
-        {data.completeness.error}
-      </div>
-    {:else if completeness}
-      <div class="text-sm">
-        <span class="font-medium"
-          >{completeness.total - completeness.waiting.length} of {completeness.total} checked</span
-        >
-        · {completeness.waiting.length} waiting · {completeness.open} of {completeness.cap} issues open
-        {#if completeness.waiting.length}· next
-          <span class="font-medium">{completeness.waiting[0].connector}</span>{/if}
-        · ${completeness.cost.toFixed(2)} so far
-        {#if completeness.lastRun}· last run {ago(completeness.lastRun)}{/if}
-      </div>
-      {#if completeness.open >= completeness.cap}
-        <div class="bg-amber-50 border border-amber-200 rounded-lg p-3 text-sm text-amber-800">
-          Paused: {completeness.open} completeness issues are open, the cap is {completeness.cap}.
-          The flow checks the next connector once one of them is built or closed.
-        </div>
-      {/if}
-
-      <div class="grid gap-4 lg:grid-cols-2">
-        <div class="space-y-2">
-          <h3 class="text-sm font-medium">Checked</h3>
-          <div class="border rounded-lg divide-y">
-            {#each completeness.checked as c (c.connector)}
-              <div class="p-2 px-3 space-y-0.5">
-                <div class="flex items-center gap-3 text-sm">
-                  <span class="w-6 text-right text-xs tabular-nums text-muted-foreground"
-                    >{c.position ?? ''}</span
-                  >
-                  <span class="font-medium">{c.connector}</span>
-                  <span class="text-xs text-muted-foreground" title={c.at}>{ago(c.at)}</span>
-                  <span class="ml-auto flex items-center gap-2 text-xs">
-                    {#if !c.ok}
-                      <span
-                        class="px-2 py-0.5 rounded bg-red-100 text-red-800"
-                        title="The check is retried {inDays(c.dueAt)}"
-                        >failed · retry {inDays(c.dueAt)}</span
-                      >
-                    {:else if c.issue}
-                      {@const closed = c.issue.state === 'CLOSED'}
-                      {@const rejected = c.issue.stateReason === 'NOT_PLANNED'}
-                      {#if !closed && c.issue.status}
-                        <span class="text-muted-foreground">{c.issue.status}</span>
-                      {/if}
-                      <a
-                        class="px-2 py-0.5 rounded hover:underline {rejected
-                          ? 'bg-red-100 text-red-800'
-                          : closed
-                            ? 'bg-green-100 text-green-800'
-                            : 'bg-blue-100 text-blue-800'}"
-                        href={c.issue.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        title={c.issue.title}
-                        >#{c.issue.number}
-                        {rejected ? 'turned down' : closed ? 'done' : 'open'}</a
-                      >
-                    {:else if c.complete}
-                      <span class="px-2 py-0.5 rounded bg-muted text-muted-foreground"
-                        >nothing missing</span
-                      >
-                    {:else}
-                      <span class="px-2 py-0.5 rounded bg-muted text-muted-foreground"
-                        >{c.items} items, no issue found</span
-                      >
-                    {/if}
-                  </span>
-                </div>
-                {#if !c.ok && c.reason}
-                  <div class="pl-9 text-xs text-red-700">{c.reason}</div>
-                {/if}
-              </div>
-            {:else}
-              <div class="p-3 text-sm text-muted-foreground">No connector checked yet.</div>
-            {/each}
-          </div>
-        </div>
-
-        <div class="space-y-2">
-          <h3 class="text-sm font-medium">
-            Waiting, in order
-            <span class="font-normal text-xs text-muted-foreground"
-              >· biggest gap in component count first</span
-            >
-          </h3>
-          <div class="border rounded-lg divide-y">
-            {#each completenessAllWaiting ? completeness.waiting : completeness.waiting.slice(0, COMPLETENESS_WAITING_SHOWN) as w, i (w.connector)}
-              <div class="p-2 px-3 flex items-center gap-3 text-sm">
-                <span class="w-6 text-right text-xs tabular-nums text-muted-foreground"
-                  >{w.position}</span
-                >
-                <span class="font-medium">{w.connector}</span>
-                {#if i === 0}
-                  <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-xs">next</span>
-                {/if}
-                {#if w.again}
-                  <span class="text-xs text-muted-foreground">again</span>
-                {/if}
-                <span
-                  class="ml-auto text-xs tabular-nums text-muted-foreground"
-                  title="Components here and the most at a competitor ({w.competitors.join(', ')})"
-                  >{w.ours ?? '?'} vs {w.theirs ?? '?'}</span
-                >
-              </div>
-            {:else}
-              <div class="p-3 text-sm text-muted-foreground">
-                Every connector was checked in the last {completeness.recheckDays} days or has an open
-                issue.
-              </div>
-            {/each}
-          </div>
-          {#if completeness.waiting.length > COMPLETENESS_WAITING_SHOWN}
-            <button
-              type="button"
-              class="text-xs text-muted-foreground hover:text-foreground underline"
-              onclick={() => (completenessAllWaiting = !completenessAllWaiting)}
-              >{completenessAllWaiting
-                ? 'Show the first ' + COMPLETENESS_WAITING_SHOWN
-                : 'Show all ' + completeness.waiting.length}</button
-            >
-          {/if}
-        </div>
-      </div>
-
-      <div class="text-xs text-muted-foreground space-y-1">
-        <button
-          type="button"
-          class="flex items-center gap-1 hover:text-foreground"
-          aria-expanded={completenessUnmatched}
-          onclick={() => (completenessUnmatched = !completenessUnmatched)}
-        >
-          <Chevron open={completenessUnmatched} />
-          {completeness.unmatched.length} connectors are never compared: no counterpart at Pipedream,
-          Activepieces, n8n or Prismatic
-        </button>
-        {#if completenessUnmatched}
-          <p class="pl-4">{completeness.unmatched.join(', ')}</p>
-        {/if}
-        {#if completeness.scoreboardAt}
-          <p>
-            Order from the scoreboard of {new Date(completeness.scoreboardAt).toLocaleDateString()}:
-            a connector added later is not in the queue until the flow is regenerated.
-          </p>
-        {/if}
-      </div>
-    {/if}
-  </section>
+  <Automations
+    automations={data.automations?.data ?? null}
+    error={data.automations?.error ?? null}
+    {errorWindowKey}
+    {pickErrorWindow}
+  />
 
   <!-- GitHub Actions -->
   <section id="workflows" class="space-y-3">

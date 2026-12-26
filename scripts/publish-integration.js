@@ -221,7 +221,9 @@ async function main() {
     flow: src.flow,
     notes: src.notes || {},
     wizard: src.wizard || {},
-    categories: [categoryId]
+    categories: [categoryId],
+    // Without them in the JSON, whatever the draft and the template carry stays
+    ...(src.customFields ? { customFields: src.customFields } : {})
   };
 
   // 1. The draft: the editable source every publish starts from.
@@ -289,7 +291,10 @@ async function main() {
     (template.name || '') !== src.name && 'name',
     (template.description || '') !== draftBody.description && 'description',
     stable(template.notes || {}) !== stable(draftBody.notes) && 'notes',
-    stable(template.categories || []) !== stable([categoryId]) && 'categories'
+    stable(template.categories || []) !== stable([categoryId]) && 'categories',
+    src.customFields &&
+      stable(template.customFields || {}) !== stable(src.customFields) &&
+      'customFields'
   ].filter(Boolean);
 
   const currentRevision = template.revision ?? 'unset';
@@ -309,6 +314,7 @@ async function main() {
         notes: draftBody.notes,
         componentIdMap: next.componentIdMap,
         categories: [categoryId],
+        ...(src.customFields ? { customFields: src.customFields } : {}),
         sharedWith: SHARED_WITH,
         revision
       });

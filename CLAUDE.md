@@ -299,6 +299,25 @@ Embeds Appmixer's own marketplace widget — `appmixer.ui.AutomationHub` from th
 
 **Editing a template in the embedded Designer.** Edit opens the template's draft (`originFlowId`) in `appmixer.ui.Designer` with `integrationTemplateMode: true` — the same widget and mode Studio's `/integration-designer/<id>` route uses. Its header has Wizard Builder ("Preview & Adjust"), Create/Start Test and Publish instead of Start/Stop. Publish updates the existing template the way `publish-integration.js` does (template component IDs via `componentIdMap`, `revision` + 1); **edit the draft, never the template** — opened on the template, Publish finds no template whose `originFlowId` is it and clones a new one. The Designer mounts once into `#template-designer`, a fixed full-screen overlay at `z-index: 100`, below the SDK's own modals (101–103), so the test Wizard opens on top; later edits reuse it (`set('componentId', null)`, `set('flowId', id)`, `open()`). Its ← emits `close`: the page runs the default (`event.next()`, unmount), hides the overlay and `invalidateAll()`s for the new revision. The hub itself is not reloaded (see the paging loop above). Events without an SDK default are handled like Studio does: `integration-test:create` clones the draft to an `integration-test` flow and opens the Wizard on it, then calls `next`; `integration-test:edit` opens the Wizard; `integration-test:insights` opens Studio's `/insights/logs/<id>`. The menu leaves out `flow:clone`, `flow:insights`, `flow:turn-into-automation` (no default) and `flow:remove` (would delete the draft; its `flow:remove-after` default also calls an undefined `goToFlows`). Cleanup on leaving the page is a `$effect` teardown, not `onDestroy` — `onDestroy` also runs in SSR, where `document` is undefined (500).
 
+## Operations (`/ops`)
+
+Whether everything that runs the connector CI still runs: our Appmixer flows (**Automations**), GitHub workflows, the OpenClaw host and its pipeline runs. Collected by `buildOpsOverview` (`src/lib/server/ops.js`); a failing source shows in its own section only.
+
+**An automation is a flow that says so.** `src/lib/server/ops/automations.js` lists the flows by their custom fields (Designer → flow menu → Custom fields), so a new one shows up without a change here:
+
+| Custom field | Meaning |
+|---|---|
+| `category` = `ops_automation` | list it (E2E flows use the same field with `E2E_test_flow`) |
+| `group` | heading: `pipeline`, `feeders`, `assistants`, `hygiene`, `reports` (names of the `/automations` map) |
+| `expectEvery` | longest time its log may stay silent, `90m` / `26h` / `3d`. Leave a margin over the longest regular gap (a weekday flow: `76h`), and leave it out for a flow that waits for an event |
+
+- **An integration needs them on its template too:** `update-instances` overwrites the instance's custom fields with the template's. `publish-integration.js` writes `customFields` of the flow JSON when it has them, and otherwise leaves the template's alone.
+- `PUT /flows/<id> {customFields}` works on a running flow without `forceUpdate` and does not restart it; it replaces the whole object.
+- **State** (`src/lib/components/ops/automation-state.js`): stopped, silent (nothing logged for `expectEvery`), errors in the picked window, behind its template, ok. The engine logs why it stopped a flow ("Stopping flow: Invalid authentication.") as `info`, so an error count never shows a stop.
+- **Log searches:** activity and error counts of all flows come from one `POST /logs` aggregated by `flowId.keyword` (`flowId` is a text field; `top_hits` is refused), plus one search per flow that has errors, for the message. The instance serves 4 searches of one user at a time.
+- **Connection:** `OPS_APPMIXER_*`, shared by all viewers; without them the viewer's own Settings. The shared account can read other people's flows, so `getFlowSession` uses it only for flows in the categories above; the log of any other flow is read with the viewer's own account.
+- `/ops/flow/<id>` is the log of one flow. `/ops/research` and `/ops/completeness` show what two of the flows keep in their Data Store (`ops/reports.js`).
+
 ## Migrating a flow to an integration
 
 An Appmixer flow that someone keeps running by hand becomes an **integration**: a template users activate themselves from `/automation-hub`, filling in a Wizard. Three flow types are involved:

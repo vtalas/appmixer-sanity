@@ -1,5 +1,5 @@
 import { error } from '@sveltejs/kit';
-import { flowInfo } from '$lib/server/ops.js';
+import { flowInfo } from '$lib/server/ops/automations.js';
 
 const FLOW_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -21,6 +21,7 @@ export async function load({ locals, params, url }) {
       instanceUrl: '',
       designer: '',
       name: '',
+      description: '',
       stage: null,
       unreachable: err instanceof Error ? err.message : String(err)
     }))

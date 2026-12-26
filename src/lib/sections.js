@@ -48,7 +48,7 @@ export const SECTIONS = [
     href: '/ops',
     label: 'Operations',
     description:
-      'Live runs of the CI: Appmixer integrations, GitHub workflows and the OpenClaw agents.'
+      'What runs the CI and whether it still does: our Appmixer flows, GitHub workflows and the OpenClaw agents.'
   },
   {
     href: '/settings',

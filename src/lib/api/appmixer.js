@@ -77,7 +77,16 @@ export async function getInstanceUrl(userId) {
  * @returns {Promise<string>}
  */
 async function getAccessToken(userId) {
-  const config = await getAppmixerConfig(userId);
+  return signIn(userId, await getAppmixerConfig(userId));
+}
+
+/**
+ * Access token of a configuration, cached for 55 minutes per `userId` and configuration.
+ * @param {string} userId - User ID (email), or the name of a connection that is no user's
+ * @param {{baseUrl: string, username: string, password: string}} config
+ * @returns {Promise<string>}
+ */
+async function signIn(userId, config) {
   const configKey = `${config.baseUrl}:${config.username}`;
   const cacheKey = `${userId}:${configKey}`;
 
@@ -138,8 +147,17 @@ export function appmixerUiUrl(baseUrl) {
  * @returns {Promise<{baseUrl: string, uiUrl: string, token: string}>}
  */
 export async function getAppmixerSession(userId) {
-  const config = await getAppmixerConfig(userId);
-  const token = await getAccessToken(userId);
+  return openAppmixerSession(userId, await getAppmixerConfig(userId));
+}
+
+/**
+ * The same for a connection that is not a user's, e.g. the shared one of /ops.
+ * @param {string} name - What the token is cached under
+ * @param {{baseUrl: string, username: string, password: string}} config
+ * @returns {Promise<{baseUrl: string, uiUrl: string, token: string}>}
+ */
+export async function openAppmixerSession(name, config) {
+  const token = await signIn(name, config);
   const baseUrl = config.baseUrl.replace(/\/+$/, '');
   return { baseUrl, uiUrl: appmixerUiUrl(baseUrl), token };
 }
