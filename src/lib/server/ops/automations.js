@@ -6,9 +6,6 @@
  *   group        the heading it is listed under, e.g. "pipeline"
  *   expectEvery  how often it writes to its log at the very least, e.g. "26h" for a daily flow;
  *                left out for a flow that waits for something to happen
- *
- * An integration carries the fields on its template too: updating the instances overwrites
- * theirs with the template's.
  */
 
 import {
@@ -25,10 +22,10 @@ import {
 const ERROR_DAYS = 7;
 /** The windows /ops lets you count errors in */
 const ERROR_WINDOWS = ['1h', '24h', '3d', `${ERROR_DAYS}d`];
+/** Types of flows that run; the pipeline's were integration instances until the end of 2026 */
+export const RUNNING_TYPES = ['automation', 'integration-instance'];
 /** How far back the last activity is looked for */
 const ACTIVITY_DAYS = 30;
-/** Types that run; drafts and templates never do */
-const RUNNING_TYPES = ['automation', 'integration-instance', 'custom-integration-instance'];
 
 /**
  * @typedef {{ byWindow: Record<string, number>, buckets: { day: string, count: number }[],
@@ -182,31 +179,28 @@ function outgoingWebhooks(components) {
 }
 
 /**
- * Every automation of the instance with its state, last activity and errors. An integration
- * nobody runs is listed too, by its template.
+ * Every automation of the instance with its state, last activity and errors.
  * @param {string} userId - caller's email, or '' for the env configuration
  */
 export async function collectAutomations(userId) {
   const { baseUrl, uiUrl, token } = await getOpsSession(userId);
   /** @type {any[]} */
-  const tagged = await appmixerGet(baseUrl, token, '/flows', {
+  const found = await appmixerGet(baseUrl, token, '/flows', {
     filter: `customFields.category:${OPS_CATEGORY}`,
-    projection:
-      'flowId,name,description,type,stage,started,stopped,revision,templateId,customFields,flow',
+    projection: 'flowId,name,description,type,stage,started,stopped,customFields,flow',
     limit: '500'
   });
-  const running = tagged.filter((f) => RUNNING_TYPES.includes(f.type || 'automation'));
-  const templates = tagged.filter((f) => f.type === 'integration-template');
-  const unused = templates.filter((t) => !running.some((f) => f.templateId === t.flowId));
+  // A draft or a template carries the custom fields of its flow too
+  const marked = found.filter((flow) => RUNNING_TYPES.includes(flow.type));
 
   // Without the log the list still says what runs and what does not
   /** @type {string | null} */
   let logError = null;
-  const activity = running.length
+  const activity = marked.length
     ? await flowActivity(
         baseUrl,
         token,
-        running.map((f) => f.flowId)
+        marked.map((f) => f.flowId)
       ).catch((err) => {
         logError = message(err);
         return null;
@@ -214,9 +208,8 @@ export async function collectAutomations(userId) {
     : null;
 
   const flows = await Promise.all(
-    [...running, ...unused].map(async (flow) => {
-      const isTemplate = flow.type === 'integration-template';
-      const stage = isTemplate ? 'no instance' : String(flow.stage || '');
+    marked.map(async (flow) => {
+      const stage = String(flow.stage || '');
       const seen = activity?.get(flow.flowId);
       const errors = seen?.errors || null;
       const [last, reason] = await Promise.all([
@@ -225,7 +218,6 @@ export async function collectAutomations(userId) {
           : null,
         stage === 'stopped' ? stopReason(baseUrl, token, flow).catch(() => '') : ''
       ]);
-      const template = templates.find((t) => t.flowId === flow.templateId);
       return {
         flowId: String(flow.flowId),
         name: String(flow.name || flow.flowId),
@@ -236,13 +228,8 @@ export async function collectAutomations(userId) {
         started: flow.started || null,
         stopped: flow.stopped || null,
         stopReason: reason,
-        /** An instance keeps the revision it was last updated to */
-        outdated:
-          template?.revision != null &&
-          flow.revision != null &&
-          Number(flow.revision) < Number(template.revision),
         /** False when the log could not be searched: no activity is then not silence */
-        activityKnown: !isTemplate && !!activity,
+        activityKnown: !!activity,
         lastActivity: seen?.lastActivity || null,
         errors: errors && { ...errors, last },
         designer: `${uiUrl}/designer/${flow.flowId}`,

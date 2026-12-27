@@ -47,11 +47,9 @@ export function ago(value) {
  * @param {any} flow - an automation as collectAutomations returns it
  * @param {number} errors - its errors within the window the viewer picked
  * @param {number} [now]
- * @returns {{ key: 'stopped' | 'silent' | 'errors' | 'outdated' | 'ok', label: string, why: string }}
+ * @returns {{ key: 'stopped' | 'silent' | 'errors' | 'ok', label: string, why: string }}
  */
 export function automationState(flow, errors, now = Date.now()) {
-  if (flow.stage === 'no instance')
-    return { key: 'stopped', label: 'no instance', why: 'Nothing runs this integration.' };
   if (flow.stage !== 'running') {
     const since = flow.stopped ? ` ${ago(flow.stopped)}` : '';
     return {
@@ -77,11 +75,5 @@ export function automationState(flow, errors, now = Date.now()) {
     }
   }
   if (errors) return { key: 'errors', label: 'errors', why: '' };
-  if (flow.outdated)
-    return {
-      key: 'outdated',
-      label: 'behind template',
-      why: 'The template has a newer revision: update the instance.'
-    };
   return { key: 'ok', label: 'running', why: '' };
 }

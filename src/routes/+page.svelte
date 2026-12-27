@@ -1,5 +1,5 @@
 <script>
-  import { FlaskConical, Workflow, Rocket, KeyRound, LayoutGrid, Map, Cloud, Activity, Settings } from 'lucide-svelte';
+  import { FlaskConical, Workflow, Rocket, KeyRound, Map, Cloud, Activity, Settings } from 'lucide-svelte';
   import { SECTIONS } from '$lib/sections.js';
 
   /** @type {Record<string, any>} */
@@ -8,7 +8,6 @@
     '/e2e-flows': Workflow,
     '/releases': Rocket,
     '/authub': KeyRound,
-    '/automation-hub': LayoutGrid,
     '/automations': Map,
     '/cloud-flows': Cloud,
     '/ops': Activity,

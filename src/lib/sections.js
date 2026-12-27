@@ -27,12 +27,6 @@ export const SECTIONS = [
       'Connectors registered in the Auth Hub of each environment, their bundles and configuration.'
   },
   {
-    href: '/automation-hub',
-    label: 'Automation Hub',
-    description:
-      'The integrations published on the Appmixer instance: activate one, see your instances.'
-  },
-  {
     href: '/automations',
     label: 'Automations',
     description:

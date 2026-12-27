@@ -5,7 +5,7 @@ const FLOW_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /**
  * GET /api/ops/runs?flowId=<id>[&errors=1][&before=<next of the page above>][&from=<time>][&to=<time>]
- * One page of the recent runs of an integration instance for the run tree on /ops — loaded
+ * One page of the recent runs of a flow for the run tree on /ops — loaded
  * on demand so the page itself does not fetch every instance's logs. `next` in the response
  * is the `before` of the following page, null on the last one. `from` and `to` keep to the
  * runs of one test on /ops/flow/<id>.

@@ -33,7 +33,7 @@
     ERROR_WINDOWS.find((w) => w.key === errorWindowKey) || ERROR_WINDOWS[1]
   );
 
-  const RANK = { stopped: 0, silent: 1, errors: 2, outdated: 3, ok: 4 };
+  const RANK = { stopped: 0, silent: 1, errors: 2, ok: 3 };
   const rows = $derived(
     (automations?.flows || [])
       .map((/** @type {any} */ flow) => ({
@@ -66,7 +66,6 @@
     stopped: { border: 'border-red-500', badge: 'text-red-700 bg-red-50' },
     silent: { border: 'border-red-500', badge: 'text-red-700 bg-red-50' },
     errors: { border: 'border-amber-400', badge: 'text-amber-800 bg-amber-50' },
-    outdated: { border: 'border-amber-400', badge: 'text-amber-800 bg-amber-50' },
     ok: { border: 'border-green-400', badge: 'text-green-700' }
   };
 
@@ -210,20 +209,16 @@
                         >{REPORTS[flow.flowId].label}</a
                       >
                     {/if}
-                    {#if flow.stage !== 'no instance'}
-                      <button
-                        type="button"
-                        class="inline-flex items-center gap-1 hover:text-foreground {open[
-                          flow.flowId
-                        ]
-                          ? 'text-foreground font-medium'
-                          : ''}"
-                        aria-expanded={!!open[flow.flowId]}
-                        onclick={() => toggle(flow.flowId, open[flow.flowId] || 'all')}
-                      >
-                        <ScrollText size={12} /> runs
-                      </button>
-                    {/if}
+                    <button
+                      type="button"
+                      class="inline-flex items-center gap-1 hover:text-foreground {open[flow.flowId]
+                        ? 'text-foreground font-medium'
+                        : ''}"
+                      aria-expanded={!!open[flow.flowId]}
+                      onclick={() => toggle(flow.flowId, open[flow.flowId] || 'all')}
+                    >
+                      <ScrollText size={12} /> runs
+                    </button>
                     <a
                       class="inline-flex items-center gap-1 hover:text-foreground"
                       href={flow.designer}
@@ -233,7 +228,7 @@
                   </span>
                 </div>
                 {#if state.why}
-                  <p class="text-sm {state.key === 'outdated' ? 'text-amber-800' : 'text-red-700'}">
+                  <p class="text-sm text-red-700">
                     {state.why}
                   </p>
                 {/if}
@@ -281,8 +276,7 @@
     <p class="text-xs text-muted-foreground">
       To list a flow here, give it the custom field <code>category</code> =
       <code>{automations.category}</code>, a <code>group</code>, and for a scheduled flow
-      <code>expectEvery</code> (such as <code>26h</code>). An integration needs them on its template
-      too.
+      <code>expectEvery</code> (such as <code>26h</code>).
     </p>
   {/if}
 </section>

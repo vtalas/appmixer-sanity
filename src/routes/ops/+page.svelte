@@ -216,7 +216,7 @@
   const stamp = (value) => new Date(value).toLocaleString();
 
   // The trace of an expanded run, from /api/ops/pipeline-run: the card move, the Appmixer
-  // integrations and the OpenClaw hook around it, in order. Loaded once per run.
+  // flows and the OpenClaw hook around it, in order. Loaded once per run.
   /** @type {Record<string, { loading: boolean, error: string | null, events: any[] }>} */
   let traces = $state({});
   /** @type {Record<string, boolean>} */
@@ -695,8 +695,8 @@
                               · finished {stamp(run.finishedAt)}{/if}{#if run.agent}
                               · {run.agent.model}{/if}
                           </div>
-                          <!-- The trace: card move → dispatcher integration → OpenClaw hook → host run →
-                     results back → result integration (comment, card move) → next move -->
+                          <!-- The trace: card move → dispatcher flow → OpenClaw hook → host run →
+                     results back → result flow (comment, card move) → next move -->
                           <div class="border rounded p-2 space-y-1">
                             <div class="text-muted-foreground">Trace</div>
                             {#if !traces[run.dir] || traces[run.dir].loading}
@@ -757,7 +757,7 @@
                                     {/if}
                                   </li>
                                   {#if event.run}
-                                    <!-- The run as the integration panels draw it: open it for every
+                                    <!-- The run as the run lists draw it: open it for every
                                component and what it received and sent -->
                                     <li class="ml-40 border rounded bg-background px-2">
                                       <RunStep

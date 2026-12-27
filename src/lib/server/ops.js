@@ -20,12 +20,12 @@ import {
   redact,
   settle
 } from './ops/appmixer.js';
-import { collectAutomations } from './ops/automations.js';
+import { collectAutomations, RUNNING_TYPES } from './ops/automations.js';
 
 /** Runs of a workflow count as recent for this long */
 const RECENT_DAYS = 7;
 const INACTIVE_DAYS = 30;
-// Run tree of an instance: runs per page, the entries read to find a page and to read its
+// Run tree of a flow: runs per page, the entries read to find a page and to read its
 // runs in full, and how much of one entry is sent
 const RUNS_PAGE = 10;
 const HEAD_ENTRIES = 40;
@@ -66,7 +66,7 @@ function outPortNames(baseUrl, token, type) {
 }
 
 /**
- * One page of the runs of an integration instance, newest first, for the run tree on /ops.
+ * One page of the runs of a flow, newest first, for the run tree on /ops.
  * A run is one firing of the trigger with everything it set off; each run is a tree of the
  * components it went through.
  * @param {string} userId - caller's email, or '' for the env configuration
@@ -741,8 +741,8 @@ export async function pipelineRunSteps(dir) {
   return response.json();
 }
 
-// The two Appmixer integrations around a pipeline stage: the dispatcher reacts to a card move
-// and calls the OpenClaw hook, the stage result integration takes what the host reports back.
+// The two Appmixer flows around a pipeline stage: the dispatcher reacts to a card move
+// and calls the OpenClaw hook, the stage result flow takes what the host reports back.
 const PIPELINE_DISPATCHER = 'CI - project status -> pipeline';
 const PIPELINE_RESULT = 'CI - pipeline stage result';
 
@@ -757,18 +757,18 @@ const parseMsg = (value) => {
 };
 
 /**
- * The running instance of an integration, by its name.
+ * A flow by its name, the running one when several have it.
  * @param {string} baseUrl @param {string} token @param {string} name
  */
-async function instanceNamed(baseUrl, token, name) {
+async function flowNamed(baseUrl, token, name) {
   const flows = await appmixerGet(baseUrl, token, '/flows', {
     filter: `name:${name}`,
-    projection: 'flowId,name,stage,type'
+    projection: 'flowId,name,type,stage'
   });
-  const instances = (flows || []).filter(
-    (/** @type {any} */ f) => f.type === 'integration-instance' && f.name === name
+  const named = (flows || []).filter(
+    (/** @type {any} */ f) => f.name === name && RUNNING_TYPES.includes(f.type)
   );
-  return instances.find((/** @type {any} */ f) => f.stage === 'running') || instances[0] || null;
+  return named.find((/** @type {any} */ f) => f.stage === 'running') || named[0] || null;
 }
 
 /**
@@ -867,7 +867,7 @@ async function cardRuns(baseUrl, token, flowId, itemNodeId, from, to) {
       stageResult,
       steps,
       failed: steps.some((s) => s.error),
-      // The log entries themselves, for the run tree /ops draws as for an integration's runs
+      // The log entries themselves, for the run tree /ops draws as for any other flow
       hits,
       components
     };
@@ -877,7 +877,7 @@ async function cardRuns(baseUrl, token, flowId, itemNodeId, from, to) {
 /**
  * Everything that happened around one stage run, in order: the card move on GitHub, the
  * dispatcher's run in Appmixer and its call of the OpenClaw hook, the run on the host, every
- * result the host sent back and what the result integration did with it (comment, card move),
+ * result the host sent back and what the result flow did with it (comment, card move),
  * and the move that came of it.
  * @param {string} userId - caller's email
  * @param {string} dir - the run directory, e.g. 3001-20261103-083518
@@ -935,12 +935,12 @@ export async function pipelineRunTrace(userId, dir) {
     events.push({ at: iso(Date.now()), source: 'host', title: 'Still running', status: 'running' });
   }
 
-  // The Appmixer side, from the log of the two integrations
+  // The Appmixer side, from the log of the two flows
   if (run.itemNodeId) {
     const { baseUrl, token, uiUrl } = await getOpsSession(userId);
     const [dispatcher, result] = await Promise.all([
-      instanceNamed(baseUrl, token, PIPELINE_DISPATCHER),
-      instanceNamed(baseUrl, token, PIPELINE_RESULT)
+      flowNamed(baseUrl, token, PIPELINE_DISPATCHER),
+      flowNamed(baseUrl, token, PIPELINE_RESULT)
     ]);
     const designer = (/** @type {string} */ flowId) => `${uiUrl}/designer/${flowId}`;
     // What a run did with a stage result: the comment it wrote and where the card went
@@ -1078,7 +1078,7 @@ export async function pipelineRunTrace(userId, dir) {
         );
       }
     }
-    // Before that, a separate integration took the results; its instance may still exist
+    // Before that, a separate flow took the results; it may still exist
     if (result) {
       const runs = await cardRuns(
         baseUrl,
@@ -1094,7 +1094,7 @@ export async function pipelineRunTrace(userId, dir) {
       }
     }
   }
-  // Each Appmixer run as the tree the integration panels draw: every component with what it
+  // Each Appmixer run as the tree the run lists draw: every component with what it
   // received and sent
   const withRun = events.filter((e) => e.hits?.length);
   if (withRun.length) {
@@ -1119,7 +1119,7 @@ export async function pipelineRunTrace(userId, dir) {
     delete e.hits;
     delete e.components;
   }
-  // callback.log stamps a result when Appmixer answered, after the result integration started
+  // callback.log stamps a result when Appmixer answered, after the result flow started
   // on it: sort a sent result before the run it caused
   const sortAt = (/** @type {{ at: string, title: string }} */ e) =>
     Date.parse(e.at) - (e.title.startsWith('Result sent to Appmixer') ? 3000 : 0);
@@ -1215,7 +1215,7 @@ function linkHooksToCallers(openclaw, automations) {
     };
     // A URL with a variable in its path could reach any hook; it counts only for hooks that no
     // fixed URL calls (the pipeline dispatcher picks its stage hook per status, the mention
-    // integration posts to its own hook by a fixed URL).
+    // flow posts to its own hook by a fixed URL).
     /** @type {any[]} */
     const exact = [];
     /** @type {any[]} */
