@@ -7,7 +7,7 @@ const RUN_DIR = /^c?\d+-\d{8}-\d{6}$/;
  * GET /api/ops/pipeline-run?dir=<run directory>
  * The trace of one pipeline stage run for /ops: the card move, the dispatcher's run and its
  * hook call, the run on the OpenClaw host, the results it sent back and what the result
- * integration did with them. Loaded when a run is expanded, as it searches the Appmixer log.
+ * flows did with them. Loaded when a run is expanded, as it searches the Appmixer log.
  */
 export async function GET({ locals, url }) {
   const session = await locals.auth();

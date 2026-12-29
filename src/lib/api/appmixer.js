@@ -77,7 +77,16 @@ export async function getInstanceUrl(userId) {
  * @returns {Promise<string>}
  */
 async function getAccessToken(userId) {
-  const config = await getAppmixerConfig(userId);
+  return signIn(userId, await getAppmixerConfig(userId));
+}
+
+/**
+ * Access token of a configuration, cached for 55 minutes per `userId` and configuration.
+ * @param {string} userId - User ID (email), or the name of a connection that is no user's
+ * @param {{baseUrl: string, username: string, password: string}} config
+ * @returns {Promise<string>}
+ */
+async function signIn(userId, config) {
   const configKey = `${config.baseUrl}:${config.username}`;
   const cacheKey = `${userId}:${configKey}`;
 
@@ -138,62 +147,19 @@ export function appmixerUiUrl(baseUrl) {
  * @returns {Promise<{baseUrl: string, uiUrl: string, token: string}>}
  */
 export async function getAppmixerSession(userId) {
-  const config = await getAppmixerConfig(userId);
-  const token = await getAccessToken(userId);
+  return openAppmixerSession(userId, await getAppmixerConfig(userId));
+}
+
+/**
+ * The same for a connection that is not a user's, e.g. the shared one of /ops.
+ * @param {string} name - What the token is cached under
+ * @param {{baseUrl: string, username: string, password: string}} config
+ * @returns {Promise<{baseUrl: string, uiUrl: string, token: string}>}
+ */
+export async function openAppmixerSession(name, config) {
+  const token = await signIn(name, config);
   const baseUrl = config.baseUrl.replace(/\/+$/, '');
   return { baseUrl, uiUrl: appmixerUiUrl(baseUrl), token };
-}
-
-/**
- * Find an integration-template category by name. The Automation Hub page uses it to
- * open on one category instead of every template shared on the instance.
- * @param {string} userId - User ID (email)
- * @param {string} name - Category name, e.g. "appmixer-sanity-hub"
- * @returns {Promise<{id: string, name: string}|null>}
- */
-export async function findCategoryByName(userId, name) {
-  const config = await getAppmixerConfig(userId);
-  const token = await getAccessToken(userId);
-  const response = await fetch(`${config.baseUrl}/categories`, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
-
-  if (!response.ok) {
-    throw new Error(`Failed to list categories: ${response.status}`);
-  }
-
-  const data = await response.json();
-  const categories = Array.isArray(data) ? data : [];
-  return categories.find((c) => c.name === name) || null;
-}
-
-/**
- * Integration templates in one category, each with the draft it was published from
- * (`originFlowId`) and its publish `revision`. The Automation Hub page links both into
- * the Designer and edits the draft in an embedded one.
- * @param {string} userId - User ID (email)
- * @param {string} categoryId - Category ID
- * @returns {Promise<Array<{flowId: string, name: string, originFlowId?: string, revision?: number}>>}
- */
-export async function listCategoryTemplates(userId, categoryId) {
-  const config = await getAppmixerConfig(userId);
-  const token = await getAccessToken(userId);
-  const params = new URLSearchParams({
-    projection: 'flowId,name,originFlowId,revision',
-    limit: '500'
-  });
-  params.append('filter', 'type:integration-template');
-  params.append('filter', `categories:${categoryId}`);
-  const response = await fetch(`${config.baseUrl}/flows?${params}`, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
-
-  if (!response.ok) {
-    throw new Error(`Failed to list templates: ${response.status}`);
-  }
-
-  const data = await response.json();
-  return (Array.isArray(data) ? data : []).sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /**
